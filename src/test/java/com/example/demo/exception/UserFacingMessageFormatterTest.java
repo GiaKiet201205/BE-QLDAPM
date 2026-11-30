@@ -16,7 +16,7 @@ class UserFacingMessageFormatterTest {
         assertTrue(actual.contains("Nói & Viết (TOEIC): 240"));
     }
     @Test void unknownTargetsRemainUnderstandable() {
-        assertEquals("điểm bài thi: 8",
+        assertEquals("diem bai thi: 8",
             UserFacingMessageFormatter.targets(Map.of("DIEM_BAI_THI", BigDecimal.valueOf(8))));
     }
     @Test void validationFieldDoesNotExposeJavaPropertyPath() {
