@@ -5,7 +5,6 @@ import com.example.demo.entity.*;
 import com.example.demo.exception.ApiException;
 import com.example.demo.repository.*;
 import lombok.RequiredArgsConstructor;
-import main.java.com.example.demo.service.CourseProgram;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
