@@ -103,6 +103,18 @@ class StoreDatabaseIntegrationTest {
   assertThrows(ApiException.class,()->store.checkout(a(),checkout("no-auto-target-upgrade")));
   assertEquals(650,db.queryForObject("SELECT target_value FROM student_targets WHERE student_id=? AND course_id=? AND target_type='LR_TOTAL'",BigDecimal.class,student,course).intValue());
  }
+ @Test void adminOrderPaginationIncludesOlderOrdersAndServerSideFilters(){
+  for(int i=0;i<4;i++){
+   String name="paging_"+UUID.randomUUID().toString().substring(0,8);
+   db.update("INSERT INTO storefront_orders(order_id,username,request_key,request_hash,amount,payment_status,status) VALUES (?,?,?,?,?,'UNPAID','PENDING')",name,a,name,name,BigDecimal.valueOf(1000));
+  }
+  var first=store.adminOrderPage(0,2,"all");
+  assertEquals(2,first.items().size());
+  assertTrue(first.total()>=4);
+  assertNotEquals(first.items().get(0).id(),store.adminOrderPage(1,2,"all").items().get(0).id());
+  assertEquals(0,store.adminOrderPage(0,20,"debt").items().size());
+  assertThrows(ApiException.class,()->store.adminOrderPage(0,200,"all"));
+ }
  @Test void catalogReadsCurrentDatabaseAndRespectsPublication(){
   assertTrue(store.catalog(false).courses().stream().anyMatch(c->c.id().equals(course)&&c.price().compareTo(new BigDecimal("1234567"))==0));
   db.update("UPDATE courses SET name='Updated in database',price=777 WHERE course_id=?",course);

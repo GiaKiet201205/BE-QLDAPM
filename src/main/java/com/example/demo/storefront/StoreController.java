@@ -53,7 +53,7 @@ public class StoreController {
  @GetMapping("/admin/users") public Object studentAccounts(Authentication actor){return store.studentAccounts(actor);}
  public record UserStatus(@jakarta.validation.constraints.NotBlank String status){}
  @PatchMapping("/admin/users/{username}/status") public void userStatus(Authentication actor,@PathVariable String username,@Valid @RequestBody UserStatus body){store.setStudentAccountStatus(actor,username,body.status());}
- @GetMapping("/admin/orders") public List<Order> adminOrders(){return store.adminOrders();}
+ @GetMapping("/admin/orders") public OrderPage adminOrders(@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="50") int size,@RequestParam(defaultValue="all") String filter){return store.adminOrderPage(page,size,filter);}
  @PostMapping("/admin/orders/{orderId}/confirm") public Order confirm(Authentication actor,@PathVariable String orderId,@Valid @RequestBody(required=false) Confirm body){return store.confirm(actor,orderId,body);}
  @PostMapping("/admin/orders/{orderId}/receive") public Order receive(Authentication actor,@PathVariable String orderId,@Valid @RequestBody ManualReceipt body){return store.receiveManual(actor,orderId,body);}
  @PostMapping("/admin/orders/{orderId}/reject") public Order reject(@PathVariable String orderId){return store.reject(orderId);}

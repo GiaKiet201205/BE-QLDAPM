@@ -92,6 +92,7 @@ public class StoreDtos {
              null,null,Map.of());
     }
 }
+ public record OrderPage(List<Order> items,long total,int page,int size) {}
  public record OrderItem(String id,String orderId,String courseId,String classId,String title,String classCode,
   BigDecimal amount,String status,Instant purchasedAt) {}
  public record Order(String id,String username,String fullName,String email,String phone,String status,BigDecimal amount,Instant createdAt,List<OrderItem> items,String paymentStatus,Instant paidAt,String fulfillmentError,java.time.LocalDate paymentDueDate,String confirmationNote,String confirmedBy,Instant confirmedAt,String paymentMethod,String receiptReference,Instant reservationExpiresAt,boolean reviewRequired,boolean deferredPayment) {}

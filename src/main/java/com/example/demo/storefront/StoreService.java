@@ -228,7 +228,22 @@ public class StoreService {
  @Transactional(readOnly=true)
  public List<Order> orders(Authentication actor){String username=customer(actor);return db.queryForList("SELECT order_id FROM storefront_orders WHERE username=? ORDER BY created_at DESC",String.class,username).stream().map(this::order).toList();}
  @Transactional(readOnly=true)
- public List<Order> adminOrders(){return db.queryForList("SELECT order_id FROM storefront_orders ORDER BY created_at DESC LIMIT 200",String.class).stream().map(this::order).toList();}
+ public List<Order> adminOrders(){return adminOrderPage(0,50,"all").items();}
+ @Transactional(readOnly=true)
+ public OrderPage adminOrderPage(int page,int size,String filter){
+  if(page<0||size<1||size>100)throw new ApiException(HttpStatus.BAD_REQUEST,"Trang hoặc số đơn mỗi trang không hợp lệ.");
+  String predicate=switch(filter==null?"all":filter){
+   case "all" -> "true";
+   case "debt" -> "o.status='CONFIRMED' AND o.payment_status<>'PAID'";
+   case "overdue" -> "o.status='CONFIRMED' AND o.payment_status<>'PAID' AND o.payment_due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh')::date";
+   case "review" -> "(o.fulfillment_error IS NOT NULL OR (o.status='PENDING' AND EXISTS (SELECT 1 FROM students s WHERE s.username=o.username AND s.status='On Leave')))";
+   default -> throw new ApiException(HttpStatus.BAD_REQUEST,"Bộ lọc đơn không hợp lệ.");
+  };
+  long total=db.queryForObject("SELECT count(*) FROM storefront_orders o WHERE "+predicate,Long.class);
+  if((long)page*size>Integer.MAX_VALUE)throw new ApiException(HttpStatus.BAD_REQUEST,"Trang quá lớn.");
+  List<Order> items=db.queryForList("SELECT o.order_id FROM storefront_orders o WHERE "+predicate+" ORDER BY o.created_at DESC,o.order_id DESC LIMIT ? OFFSET ?",String.class,size,page*size).stream().map(this::order).toList();
+  return new OrderPage(items,total,page,size);
+ }
  private Order cancelPendingOrder(String orderId,String invalidStatusMessage){
   // Người gọi đã khóa tài khoản và đơn, cùng thứ tự khóa với xử lý thanh toán.
   if(db.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND payment_status='PAID'",Integer.class,orderId)>0)
