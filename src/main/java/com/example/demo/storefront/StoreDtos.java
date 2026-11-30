@@ -5,11 +5,12 @@ import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public class StoreDtos {
  public record Course(String id,String title,String category,String level,String duration,int lessons,
   String target,BigDecimal price,String image,String entry,String description,List<String> outcomes,List<String> syllabus,boolean featured,boolean published) {}
- public record Opening(String id,String code,String courseId,String date,String time,String location,String mode,int seats,int capacity,boolean open) {}
+ public record Opening(String id,String code,String courseId,String date,String time,String location,String mode,int seats,int capacity,boolean open,Map<String,BigDecimal> requiredTargets) {}
  public record Catalog(List<Course> courses,List<Opening> classes) {}
  public record CartRow(@NotBlank @Size(max=50) String courseId,@NotBlank @Size(max=50) String classId) {}
  public record CartMerge(@NotNull @Size(max=30) List<@Valid CartRow> items) {}
@@ -18,7 +19,9 @@ public class StoreDtos {
   @Pattern(regexp="^$|^\\+?[0-9]{9,15}$") @Size(max=15) String phone) {}
  public record Checkout(@NotBlank @Size(max=80) String requestKey,
   @NotEmpty @Size(max=20) List<@Valid CartRow> items,
-  @NotNull @Valid Profile profile) {}
+  @NotNull @Valid Profile profile,Map<String,Map<String,BigDecimal>> targets) {
+   public Checkout(String requestKey,List<CartRow> items,Profile profile){this(requestKey,items,profile,Map.of());}
+  }
  public record Enrollment(String id,String courseId,String classId,String title,String classCode,String classStatus,String status,Instant joinedAt) {}
  public record OrderItem(String id,String orderId,String courseId,String classId,String title,String classCode,
   BigDecimal amount,String status,Instant purchasedAt) {}

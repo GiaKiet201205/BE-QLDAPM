@@ -36,6 +36,8 @@ public class PaymentLedger {
   Map<String,Object> order=db.queryForMap("SELECT status,payment_status,amount FROM storefront_orders WHERE order_id=?",orderId);
   if("PAID".equals(order.get("payment_status")))throw conflict("Đơn đã thanh toán. Vui lòng xem kết quả.");
   if("CANCELLED".equals(order.get("status")))throw conflict("Đơn đã hủy, không thể thanh toán.");
+  if("PENDING".equals(order.get("status")))com.example.demo.storefront.StoreEnrollmentGuard.validate(db,username,com.example.demo.storefront.StoreEnrollmentGuard.orderClasses(db,orderId),com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(db,orderId),true);
+  else com.example.demo.storefront.StoreEnrollmentGuard.requireActive(db,username);
   BigDecimal amount=(BigDecimal)order.get("amount");
   long vnd;try{vnd=amount.longValueExact();}catch(ArithmeticException ex){throw conflict("Học phí phải là số VND nguyên.");}
   if(vnd<1000||vnd>9999999999L)throw conflict("Số tiền nằm ngoài phạm vi thanh toán trực tuyến hỗ trợ.");
