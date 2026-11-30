@@ -55,8 +55,25 @@ public class StoreDtos {
     String classStatus,
     String status,
     Instant joinedAt,
-    String inactiveReason
+    String inactiveReason,
+    String className,
+    Map<String,BigDecimal> requiredTargets
 ) {
+    // Retain existing constructors for callers that have not requested class details.
+    public Enrollment(
+        String id,
+        String courseId,
+        String classId,
+        String title,
+        String classCode,
+        String classStatus,
+        String status,
+        Instant joinedAt,
+        String inactiveReason
+    ) {
+        this(id,courseId,classId,title,classCode,classStatus,status,joinedAt,
+             inactiveReason,null,Map.of());
+    }
     public Enrollment(
         String id,
         String courseId,
@@ -67,17 +84,8 @@ public class StoreDtos {
         String status,
         Instant joinedAt
     ) {
-        this(
-            id,
-            courseId,
-            classId,
-            title,
-            classCode,
-            classStatus,
-            status,
-            joinedAt,
-            null
-        );
+        this(id,courseId,classId,title,classCode,classStatus,status,joinedAt,
+             null,null,Map.of());
     }
 }
  public record OrderItem(String id,String orderId,String courseId,String classId,String title,String classCode,

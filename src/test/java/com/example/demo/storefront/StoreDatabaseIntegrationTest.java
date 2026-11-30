@@ -38,6 +38,27 @@ class StoreDatabaseIntegrationTest {
   db.update("INSERT INTO courses(course_id,name,status,price,category) VALUES (?,'Integration course','ACTIVE',1234567,'TOEIC')",course);
   db.update("INSERT INTO classes(class_id,course_id,class_code,name,start_date,end_date,status,storefront_open,capacity,location,schedule_label) VALUES (?,?,?,'Integration class',?,?,'READY',true,2,'Test campus','Test schedule')",cl,course,cl,LocalDate.now().plusDays(7),LocalDate.now().plusDays(70));
  }
+ @Test void myEnrollmentsIncludeRunningClassNameAndTargetsWithoutExposingOtherStudents(){
+  String student="mine-"+UUID.randomUUID().toString().substring(0,8);
+  String classId="running-"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",
+      student,student,"Linked enrollment student",a);
+  db.update("INSERT INTO classes(class_id,course_id,class_code,name,start_date,end_date,status,storefront_open,capacity,location,schedule_label) VALUES (?,?,?,'TOEIC Foundation 650',?,?,'RUNNING',false,18,'Campus','Morning')",
+      classId,course,"TOEIC-650-MOR-01",LocalDate.now().minusDays(12),LocalDate.now().plusDays(45));
+  db.update("INSERT INTO class_students(class_student_id,class_id,student_id,status) VALUES (?,?,?,'ACTIVE')",
+      "member-"+UUID.randomUUID(),classId,student);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)",
+      "target-"+UUID.randomUUID(),classId,"LR_TOTAL",650);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)",
+      "target-"+UUID.randomUUID(),classId,"SW_TOTAL",180);
+  var mine=store.enrollments(a());
+  assertEquals(1,mine.size());
+  assertEquals("TOEIC Foundation 650",mine.get(0).className());
+  assertEquals("RUNNING",mine.get(0).classStatus());
+  assertEquals(650,mine.get(0).requiredTargets().get("LR_TOTAL").intValue());
+  assertEquals(180,mine.get(0).requiredTargets().get("SW_TOTAL").intValue());
+  assertTrue(store.enrollments(b()).isEmpty());
+ }
  @Test void structuredWarningsPreserveConsentForUserAndAdmin(){
   String student="store_student_"+UUID.randomUUID().toString().substring(0,8);
   String currentClass="store_running_"+UUID.randomUUID().toString().substring(0,8);

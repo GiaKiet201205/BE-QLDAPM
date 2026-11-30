@@ -189,6 +189,7 @@ public class StoreService {
             c.class_id,
             c.course_id,
             c.class_code,
+            c.name AS class_name,
             c.status AS class_status,
             co.name
 
@@ -216,7 +217,9 @@ public class StoreService {
             r.getString("class_status"),
             r.getString("status"),
             r.getTimestamp("joined_at").toInstant(),
-            r.getString("inactive_reason")
+            r.getString("inactive_reason"),
+            r.getString("class_name"),
+            StoreEnrollmentGuard.requirements(db,r.getString("class_id"))
         ),
         username
     );
