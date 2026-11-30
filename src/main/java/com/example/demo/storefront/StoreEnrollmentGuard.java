@@ -15,11 +15,16 @@ public final class StoreEnrollmentGuard {
         return new ApiException(HttpStatus.CONFLICT, message);
     }
     public static final String ENROLLMENT_ERROR = "Đã thanh toán. Trung tâm cần kiểm tra điều kiện ghi danh và sẽ liên hệ bạn.";
-    public static void requireActive(JdbcTemplate db, String username) {
+    public static void requireAccount(JdbcTemplate db, String username) {
         if (db.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='USER' AND status='ACTIVE'", Integer.class, username) != 1)
             throw conflict("Tài khoản học viên không hoạt động.");
-        if (db.queryForObject("SELECT count(*) FROM students WHERE username=? AND status<>'Active'", Integer.class, username) > 0)
-            throw conflict("Hồ sơ đang bảo lưu hoặc đã tốt nghiệp. Vui lòng liên hệ trung tâm để kích hoạt lại.");
+    }
+    public static boolean onLeave(JdbcTemplate db,String username) {
+        return db.queryForObject("SELECT count(*) FROM students WHERE username=? AND status='On Leave'",Integer.class,username)>0;
+    }
+    public static void requirePaymentAllowed(JdbcTemplate db,String username) {
+        requireAccount(db,username);
+        if(onLeave(db,username))throw conflict("Hồ sơ đang bảo lưu. Trung tâm phải xác nhận đăng ký trước khi thanh toán.");
     }
     public static String linkedStudent(JdbcTemplate db, String username) {
         return db.queryForList("SELECT student_id FROM students WHERE username=? FOR UPDATE", String.class, username)
@@ -50,7 +55,7 @@ public final class StoreEnrollmentGuard {
             throw conflict("Mục tiêu ngoài thang điểm hoặc sai bước điểm: "+type);
     }
     public static void validate(JdbcTemplate db,String username,List<String> classIds,String targets,boolean beforePayment) {
-        requireActive(db,username);
+        requireAccount(db,username);
         requireNoUnlinkedMatch(db,username);
         for(String id:classIds) db.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,id);
         String student=linkedStudent(db,username);
@@ -64,10 +69,10 @@ public final class StoreEnrollmentGuard {
             Map<String,BigDecimal> supplied=readTargets(db,targets,course);
             supplied.forEach((type,v)->score(course,type,v));
             Map<String,BigDecimal> effective=new HashMap<>(supplied);
-            if(student!=null)db.query("SELECT target_type,target_value FROM student_targets WHERE student_id=? AND course_id=?",rs->{effective.put(rs.getString(1),rs.getBigDecimal(2));},student,course);
+            if(student!=null)db.query("SELECT target_type,target_value FROM student_targets WHERE student_id=? AND course_id=?",rs->{effective.merge(rs.getString(1),rs.getBigDecimal(2),BigDecimal::max);},student,course);
             requirements(db,id).forEach((type,min)->{
                 BigDecimal v=effective.get(type);
-                if(v==null || v.compareTo(min)<0)throw conflict("Thiếu mục tiêu hoặc mục tiêu thấp hơn yêu cầu lớp: "+type+" (tối thiểu "+min+"). Nếu đã có hồ sơ, liên hệ Admin để cập nhật.");
+                if(v==null || v.compareTo(min)<0)throw conflict("Thiếu mục tiêu hoặc mục tiêu thấp hơn yêu cầu lớp: "+type+" (tối thiểu "+min+"). Yêu cầu lớp đã thay đổi; liên hệ trung tâm.");
                 score(course,type,v);
             });
             if(student!=null && db.queryForObject("SELECT count(*) FROM class_sessions p JOIN class_sessions q ON p.date=q.date AND p.start_time<q.end_time AND p.end_time>q.start_time AND q.class_id<>p.class_id JOIN class_students m ON m.class_id=q.class_id JOIN classes c ON c.class_id=q.class_id WHERE p.class_id=? AND p.status='PLANNED' AND q.status='PLANNED' AND m.student_id=? AND m.status='ACTIVE' AND c.status IN ('DRAFT','READY','RUNNING')",Integer.class,id,student)>0)
@@ -86,6 +91,11 @@ public final class StoreEnrollmentGuard {
         },targets,course);
         return result;
     }
+    public static Map<String,Map<String,BigDecimal>> snapshot(JdbcTemplate db,List<StoreDtos.CartRow> rows) {
+        Map<String,Map<String,BigDecimal>> targets=new TreeMap<>();
+        for(var row:rows) targets.put(row.courseId(),requirements(db,row.classId()));
+        return targets;
+    }
     public static String orderTargets(JdbcTemplate db,String orderId) {
         return db.queryForObject("SELECT learning_targets::text FROM storefront_orders WHERE order_id=?",String.class,orderId);
     }
@@ -98,10 +108,11 @@ public final class StoreEnrollmentGuard {
             student="web-"+UUID.randomUUID();
             db.update("INSERT INTO students(student_id,student_code,full_name,phone,email,status,username) SELECT ?,?,COALESCE(display_name,username),phone,COALESCE(contact_email,email),'Active',username FROM users WHERE username=?",student,"GK-"+UUID.randomUUID().toString().substring(0,20),username);
         }
+        db.update("UPDATE students SET status='Active' WHERE student_id=? AND status IN ('Graduated','On Leave')",student);
         String targets=orderTargets(db,orderId);
         for(String course:db.queryForList("SELECT DISTINCT course_id FROM storefront_order_items WHERE order_id=?",String.class,orderId))
             for(var entry:readTargets(db,targets,course).entrySet())
-                db.update("INSERT INTO student_targets(student_target_id,student_id,course_id,target_type,target_value) VALUES (?,?,?,?,?) ON CONFLICT(student_id,course_id,target_type) DO NOTHING","target-"+UUID.randomUUID(),student,course,entry.getKey(),entry.getValue());
+                db.update("INSERT INTO student_targets(student_target_id,student_id,course_id,target_type,target_value) VALUES (?,?,?,?,?) ON CONFLICT(student_id,course_id,target_type) DO UPDATE SET target_value=GREATEST(student_targets.target_value,excluded.target_value)","target-"+UUID.randomUUID(),student,course,entry.getKey(),entry.getValue());
         return student;
     }
     public static void validateAmount(BigDecimal amount) {

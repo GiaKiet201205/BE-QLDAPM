@@ -26,7 +26,8 @@ public class StoreController {
  @PutMapping("/admin/courses/{courseId}") public void editCourse(@PathVariable String courseId,@Valid @RequestBody CourseEdit body){store.editCourse(courseId,body);}
  @PutMapping("/admin/classes/{classId}") public void editOpening(@PathVariable String classId,@Valid @RequestBody OpeningEdit body){store.editOpening(classId,body);}
  @GetMapping("/admin/orders") public List<Order> adminOrders(){return store.adminOrders();}
- @PostMapping("/admin/orders/{orderId}/confirm") public Order confirm(Authentication actor,@PathVariable String orderId){return store.confirm(actor,orderId);}
+ @PostMapping("/admin/orders/{orderId}/confirm") public Order confirm(Authentication actor,@PathVariable String orderId,@Valid @RequestBody(required=false) Confirm body){return store.confirm(actor,orderId,body);}
+ @PostMapping("/admin/orders/{orderId}/receive") public Order receive(Authentication actor,@PathVariable String orderId,@Valid @RequestBody ManualReceipt body){return store.receiveManual(actor,orderId,body);}
  @PostMapping("/admin/orders/{orderId}/reject") public Order reject(@PathVariable String orderId){return store.reject(orderId);}
  @GetMapping("/admin/consultations") public Object consultations(){return store.consultations();}
 }

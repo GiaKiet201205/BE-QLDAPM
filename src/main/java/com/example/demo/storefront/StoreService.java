@@ -72,13 +72,10 @@ public class StoreService {
   String username=customer(actor);userLock(username);
   List<CartRow> rows=body.items().stream().sorted(Comparator.comparing(CartRow::classId)).toList();
   if(rows.stream().map(CartRow::classId).distinct().count()!=rows.size() || rows.stream().map(CartRow::courseId).distinct().count()!=rows.size())throw bad("Mỗi khóa học chỉ chọn một lớp trong một đơn đăng ký.");
-  var targets=body.targets()==null?Map.<String,Map<String,BigDecimal>>of():body.targets();
-  if(targets.size()>20 || targets.values().stream().anyMatch(v->v==null||v.size()>30||v.values().stream().anyMatch(Objects::isNull)))throw bad("Mục tiêu học tập không hợp lệ.");
-  String targetJson=encode(new TreeMap<>(targets));
-  String hash=SocialCrypto.hash(encode(rows)+targetJson);
+  String hash=SocialCrypto.hash(encode(rows));
   var prior=db.queryForList("SELECT order_id,request_hash FROM storefront_orders WHERE username=? AND request_key=?",username,body.requestKey());
-  if(!prior.isEmpty()) {if(!hash.equals(prior.get(0).get("request_hash")) && !(targets.isEmpty()&&SocialCrypto.hash(encode(rows)).equals(prior.get(0).get("request_hash"))))throw bad("Mã yêu cầu đã được dùng cho nội dung khác.");return order((String)prior.get(0).get("order_id"));}
-  StoreEnrollmentGuard.requireActive(db,username);
+  if(!prior.isEmpty()) {if(!hash.equals(prior.get(0).get("request_hash")))throw bad("Mã yêu cầu đã được dùng cho nội dung khác.");return order((String)prior.get(0).get("order_id"));}
+  StoreEnrollmentGuard.requireAccount(db,username);
   for(String courseId:rows.stream().map(CartRow::courseId).sorted().toList())
    if(db.queryForList("SELECT course_id FROM courses WHERE course_id=? FOR SHARE",courseId).isEmpty())throw bad("Khóa học không còn tồn tại.");
   for(var row:rows) {
@@ -90,6 +87,7 @@ public class StoreService {
    if(db.queryForObject("SELECT count(*) FROM class_students cs JOIN students s ON s.student_id=cs.student_id WHERE s.username=? AND cs.class_id=? AND cs.status='ACTIVE'",Integer.class,username,row.classId())>0)throw bad("Bạn đã ghi danh vào lớp này.");
   }
   saveProfile(username,body.profile());
+  String targetJson=encode(StoreEnrollmentGuard.snapshot(db,rows));
   StoreEnrollmentGuard.validate(db,username,rows.stream().map(CartRow::classId).toList(),targetJson,true);
   BigDecimal amount=rows.stream().map(row->db.queryForObject("SELECT price FROM courses WHERE course_id=?",BigDecimal.class,row.courseId())).reduce(BigDecimal.ZERO,BigDecimal::add);
   StoreEnrollmentGuard.validateAmount(amount);
@@ -97,7 +95,8 @@ public class StoreService {
   for(var row:rows){db.update("INSERT INTO storefront_order_items(order_id,class_id,course_id,course_title,class_code,amount) SELECT ?,c.class_id,co.course_id,co.name,c.class_code,co.price FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE c.class_id=?",orderId,row.classId());db.update("DELETE FROM storefront_cart_items WHERE username=? AND course_id=? AND class_id=?",username,row.courseId(),row.classId());}
   return order(orderId);
  }
- private Order order(String orderId){return db.queryForObject("SELECT o.*,COALESCE(u.display_name,u.username) AS full_name,COALESCE(u.contact_email,u.email) AS email,u.phone FROM storefront_orders o JOIN users u ON u.username=o.username WHERE o.order_id=?",(r,n)->new Order(r.getString("order_id"),r.getString("username"),r.getString("full_name"),r.getString("email"),r.getString("phone"),r.getString("status"),r.getBigDecimal("amount"),r.getTimestamp("created_at").toInstant(),db.query("SELECT i.*,o.status,o.created_at FROM storefront_order_items i JOIN storefront_orders o ON o.order_id=i.order_id WHERE i.order_id=? ORDER BY i.class_id",(s,k)->new OrderItem(s.getString("order_id")+":"+s.getString("class_id"),s.getString("order_id"),s.getString("course_id"),s.getString("class_id"),s.getString("course_title"),s.getString("class_code"),s.getBigDecimal("amount"),s.getString("status"),s.getTimestamp("created_at").toInstant()),orderId),r.getString("payment_status"),r.getTimestamp("paid_at")==null?null:r.getTimestamp("paid_at").toInstant(),r.getString("fulfillment_error")),orderId);}
+ private static Instant instant(ResultSet r,String column)throws SQLException {var value=r.getTimestamp(column);return value==null?null:value.toInstant();}
+ private Order order(String orderId){return db.queryForObject("SELECT o.*,COALESCE(u.display_name,u.username) AS full_name,COALESCE(u.contact_email,u.email) AS email,u.phone FROM storefront_orders o JOIN users u ON u.username=o.username WHERE o.order_id=?",(r,n)->new Order(r.getString("order_id"),r.getString("username"),r.getString("full_name"),r.getString("email"),r.getString("phone"),r.getString("status"),r.getBigDecimal("amount"),r.getTimestamp("created_at").toInstant(),db.query("SELECT i.*,o.status,o.created_at FROM storefront_order_items i JOIN storefront_orders o ON o.order_id=i.order_id WHERE i.order_id=? ORDER BY i.class_id",(s,k)->new OrderItem(s.getString("order_id")+":"+s.getString("class_id"),s.getString("order_id"),s.getString("course_id"),s.getString("class_id"),s.getString("course_title"),s.getString("class_code"),s.getBigDecimal("amount"),s.getString("status"),s.getTimestamp("created_at").toInstant()),orderId),r.getString("payment_status"),r.getTimestamp("paid_at")==null?null:r.getTimestamp("paid_at").toInstant(),r.getString("fulfillment_error"),r.getObject("payment_due_date",LocalDate.class),r.getString("confirmation_note"),r.getString("confirmed_by"),instant(r,"confirmed_at"),r.getString("payment_method"),r.getString("receipt_reference"),instant(r,"reservation_expires_at"),StoreEnrollmentGuard.onLeave(db,r.getString("username"))&&"PENDING".equals(r.getString("status"))),orderId);}
  @Transactional(readOnly=true)
  public List<Enrollment> enrollments(Authentication actor){String username=customer(actor);return db.query("SELECT cs.class_student_id,cs.status,cs.joined_at,c.class_id,c.course_id,c.class_code,c.status AS class_status,co.name FROM class_students cs JOIN students s ON s.student_id=cs.student_id JOIN classes c ON c.class_id=cs.class_id JOIN courses co ON co.course_id=c.course_id WHERE s.username=? ORDER BY cs.joined_at DESC",(r,n)->new Enrollment(r.getString("class_student_id"),r.getString("course_id"),r.getString("class_id"),r.getString("name"),r.getString("class_code"),r.getString("class_status"),r.getString("status"),r.getTimestamp("joined_at").toInstant()),username);}
  @Transactional(readOnly=true)
@@ -128,12 +127,39 @@ public class StoreService {
   return cancelPendingOrder(orderId,"Chỉ có thể từ chối đơn đang chờ xác nhận.");
  }
  @Transactional
- public Order confirm(Authentication actor,String orderId){
+ public Order confirm(Authentication actor,String orderId){return confirm(actor,orderId,null);}
+ @Transactional
+ public Order confirm(Authentication actor,String orderId,Confirm body){
+  requireAdmin(actor);
   Order order=order(orderId);userLock(order.username());
   db.queryForObject("SELECT order_id FROM storefront_orders WHERE order_id=? FOR UPDATE",String.class,orderId);
   order=order(orderId);if("CONFIRMED".equals(order.status()))return order;if(!"PENDING".equals(order.status()))throw bad("Đơn đã hủy.");
-  if(!"PAID".equals(order.paymentStatus()))throw bad("Đơn chưa thanh toán, không thể xác nhận ghi danh.");
-  classes.enrollPaidOrder(orderId);return order(orderId);
+  if("PAID".equals(order.paymentStatus())&&!StoreEnrollmentGuard.onLeave(db,order.username())) {
+   classes.enrollPaidOrder(orderId);return order(orderId);
+  }
+  if(body==null)throw bad("Cần lý do xác nhận và hạn đóng học phí.");
+  if(body.note()==null||body.note().isBlank()||body.note().length()>500||body.paymentDueDate()==null||body.paymentDueDate().isBefore(LocalDate.now(ZONE)))throw bad("Lý do hoặc hạn đóng học phí không hợp lệ.");
+  if(StoreEnrollmentGuard.onLeave(db,order.username())&&!body.reactivate())throw bad("Cần xác nhận kích hoạt lại hồ sơ bảo lưu.");
+  classes.confirmStoreOrder(orderId,actor,body.reactivate());
+  db.update("UPDATE storefront_orders SET payment_due_date=?,confirmation_note=?,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",body.paymentDueDate(),body.note().trim(),actor.getName(),orderId);
+  return order(orderId);
+ }
+ private void requireAdmin(Authentication actor){
+  if(actor==null||actor.getAuthorities().stream().noneMatch(a->"ROLE_ADMIN".equals(a.getAuthority()))||db.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='ADMIN' AND status='ACTIVE'",Integer.class,actor.getName())!=1)throw new ApiException(HttpStatus.FORBIDDEN,"Chỉ Admin được xác nhận.");
+ }
+ @Transactional
+ public Order receiveManual(Authentication actor,String orderId,ManualReceipt body){
+  requireAdmin(actor);Order order=order(orderId);userLock(order.username());
+  db.queryForObject("SELECT order_id FROM storefront_orders WHERE order_id=? FOR UPDATE",String.class,orderId);
+  order=order(orderId);
+  if(!"CONFIRMED".equals(order.status()))throw bad("Cần xác nhận ghi danh trước khi thu tiền thủ công.");
+  if("PAID".equals(order.paymentStatus()))throw bad("Đơn đã thanh toán.");
+  if(!Set.of("CASH","BANK_TRANSFER").contains(body.method())||body.reference()==null||body.reference().isBlank()||body.amount()==null||body.amount().compareTo(order.amount())!=0)throw bad("Thông tin biên nhận hoặc số tiền không khớp.");
+  if(db.queryForObject("SELECT count(*) FROM payment_attempts WHERE order_id=? AND status IN ('CREATING','PENDING') AND expires_at>CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw bad("Đang có phiên thanh toán online. Cần đối soát trước khi thu tiền thủ công.");
+  if(db.queryForObject("SELECT count(*) FROM storefront_orders WHERE payment_method=? AND receipt_reference=?",Integer.class,body.method(),body.reference().trim())>0)throw bad("Mã biên nhận đã được sử dụng.");
+  db.update("UPDATE storefront_orders SET payment_status='PAID',paid_at=CURRENT_TIMESTAMP,payment_method=?,receipt_reference=?,received_by=? WHERE order_id=?",body.method(),body.reference().trim(),actor.getName(),orderId);
+  db.update("INSERT INTO audit_logs(audit_log_id,username,action,entity_type,entity_id,description) VALUES (?,?,?,?,?,?)",id("audit-"),actor.getName(),"RECEIVE_TUITION","STORE_ORDER",orderId,"Received full tuition by "+body.method());
+  return order(orderId);
  }
  @Transactional
  public String createCourse(CourseEdit body){String courseId=id("course-");db.update("INSERT INTO courses(course_id,name,status) VALUES (?,?,'ACTIVE')",courseId,body.title().trim());editCourse(courseId,body);return courseId;}

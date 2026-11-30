@@ -529,16 +529,26 @@ public class ClassManagementService {
 
     /** Internal fulfillment: callers cannot supply a paid flag or an arbitrary student. */
     @Transactional
-    public void enrollPaidOrder(String orderId) {
+    public void enrollPaidOrder(String orderId) { fulfillStoreOrder(orderId,null,false); }
+
+    @Transactional
+    public void confirmStoreOrder(String orderId,Authentication authentication,boolean reactivate) {
+        Actor actor=actor(authentication);
+        if(!"ADMIN".equals(actor.role()))throw new ApiException(HttpStatus.FORBIDDEN,"Admin required");
+        fulfillStoreOrder(orderId,actor.username(),reactivate);
+    }
+    private void fulfillStoreOrder(String orderId,String confirmedBy,boolean reactivate) {
         String username = jdbc.queryForObject("SELECT username FROM storefront_orders WHERE order_id=?", String.class, orderId);
         jdbc.queryForObject("SELECT username FROM users WHERE username=? FOR UPDATE", String.class, username);
         Map<String,Object> order = jdbc.queryForMap("SELECT status,payment_status FROM storefront_orders WHERE order_id=? FOR UPDATE", orderId);
-        if (!"PAID".equals(order.get("payment_status"))) throw new ApiException(HttpStatus.CONFLICT,"Payment is not verified");
+        if (confirmedBy==null && !"PAID".equals(order.get("payment_status"))) throw new ApiException(HttpStatus.CONFLICT,"Payment is not verified");
         if ("CONFIRMED".equals(order.get("status"))) return;
         if (!"PENDING".equals(order.get("status"))) throw new ApiException(HttpStatus.CONFLICT,"Order is cancelled; manual resolution required");
         if (jdbc.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='USER' AND status='ACTIVE'",Integer.class,username)!=1) throw new ApiException(HttpStatus.CONFLICT,"Customer account is unavailable");
         List<String> classIds = jdbc.queryForList("SELECT class_id FROM storefront_order_items WHERE order_id=? ORDER BY class_id",String.class,orderId);
         for (String classId : classIds) jdbc.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,classId);
+        if(com.example.demo.storefront.StoreEnrollmentGuard.onLeave(jdbc,username)&&(confirmedBy==null||!reactivate))throw new ApiException(HttpStatus.CONFLICT,"Student is on leave; explicit review required");
+        if(!"PAID".equals(order.get("payment_status"))&&jdbc.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND reservation_expires_at<=CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw new ApiException(HttpStatus.CONFLICT,"Registration reservation expired");
         com.example.demo.storefront.StoreEnrollmentGuard.validate(jdbc,username,classIds,com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(jdbc,orderId),false);
         String studentId=com.example.demo.storefront.StoreEnrollmentGuard.ensureStudent(jdbc,username,orderId);
         Student student=studentRepository.findById(studentId).orElseThrow();
@@ -554,7 +564,9 @@ public class ClassManagementService {
             member.setStatus("ACTIVE");member.setInactiveReason(null);member.setInactivatedAt(null);classStudentRepository.saveAndFlush(member);
         }
         jdbc.update("UPDATE storefront_orders SET status='CONFIRMED',fulfillment_error=CASE WHEN fulfillment_error=? THEN NULL ELSE fulfillment_error END WHERE order_id=?",com.example.demo.storefront.StoreEnrollmentGuard.ENROLLMENT_ERROR,orderId);
-        audit(username,"PAYMENT_ENROLLMENT",orderId,"Automatically enrolled after verified gateway payment");
+        if(confirmedBy!=null)jdbc.update("UPDATE storefront_orders SET confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",confirmedBy,orderId);
+        else jdbc.update("UPDATE storefront_orders SET confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",orderId);
+        audit(confirmedBy==null?username:confirmedBy,confirmedBy==null?"PAYMENT_ENROLLMENT":"CONFIRM_STORE_ENROLLMENT",orderId,"Store enrollment confirmed");
     }
 
     @Transactional
