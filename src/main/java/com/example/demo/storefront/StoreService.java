@@ -38,10 +38,14 @@ public class StoreService {
   Integer weeks=(Integer)r.getObject("duration");
   return new Course(r.getString("course_id"),r.getString("name"),r.getString("category"),Objects.toString(r.getString("level"),"Đang cập nhật"),weeks==null?"Liên hệ trung tâm":weeks+" tuần",r.getInt("lesson_count"),Objects.toString(r.getString("target"),""),r.getBigDecimal("price"),r.getString("image_url"),Objects.toString(r.getString("entry_description"),"Liên hệ để được tư vấn đầu vào"),Objects.toString(r.getString("description"),"Nội dung khóa học đang được cập nhật."),strings(r.getString("outcomes")),strings(r.getString("syllabus")),r.getBoolean("featured"),r.getBoolean("published"));
  }
- private static final String OCCUPIED="(SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE') + (SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id WHERE oi.class_id=c.class_id AND o.status='PENDING')";
+ private static final String OCCUPIED="(SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE') + (SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id WHERE oi.class_id=c.class_id AND "+StoreEnrollmentGuard.RESERVED+" AND NOT EXISTS(SELECT 1 FROM students s JOIN class_students cs ON cs.student_id=s.student_id WHERE s.username=o.username AND cs.class_id=oi.class_id AND cs.status='ACTIVE'))";
+ private String scheduleLabel(String classId,String fallback){
+  List<String> slots=db.queryForList("SELECT DISTINCT CASE extract(isodow FROM date)::int WHEN 7 THEN 'CN' ELSE 'Thứ '||(extract(isodow FROM date)::int+1) END || ' · ' || to_char(start_time,'HH24:MI') || '–' || to_char(end_time,'HH24:MI') FROM class_sessions WHERE class_id=? AND status='PLANNED' ORDER BY 1",String.class,classId);
+  return slots.isEmpty()?Objects.toString(fallback,"Lịch chi tiết đang cập nhật"):String.join("; ",slots);
+ }
  private List<Opening> openings(boolean management) {
   return db.query("SELECT c.*, GREATEST(0,c.capacity-("+OCCUPIED+")) AS seats FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE "+(management?"true":"co.status='ACTIVE' AND co.published AND c.storefront_open AND c.status='READY' AND c.start_date>=?")+" ORDER BY c.start_date,c.class_id",
-   (r,n)->new Opening(r.getString("class_id"),r.getString("class_code"),r.getString("course_id"),r.getDate("start_date").toLocalDate().toString(),Objects.toString(r.getString("schedule_label"),"Lịch chi tiết đang cập nhật"),Objects.toString(r.getString("location"),"Liên hệ trung tâm"),r.getString("delivery_mode"),r.getInt("seats"),r.getInt("capacity"),r.getBoolean("storefront_open"),StoreEnrollmentGuard.requirements(db,r.getString("class_id"))),management?new Object[]{}:new Object[]{LocalDate.now(ZONE)});
+   (r,n)->new Opening(r.getString("class_id"),r.getString("class_code"),r.getString("course_id"),r.getDate("start_date").toLocalDate().toString(),scheduleLabel(r.getString("class_id"),r.getString("schedule_label")),Objects.toString(r.getString("location"),"Liên hệ trung tâm"),r.getString("delivery_mode"),r.getInt("seats"),r.getInt("capacity"),r.getBoolean("storefront_open"),StoreEnrollmentGuard.requirements(db,r.getString("class_id"))),management?new Object[]{}:new Object[]{LocalDate.now(ZONE)});
  }
  @Transactional(readOnly=true)
  public Catalog catalog(boolean management){return new Catalog(db.query("SELECT * FROM courses WHERE "+(management?"true":"status='ACTIVE' AND published")+" ORDER BY featured DESC,created_at,course_id",this::course),openings(management));}
@@ -76,6 +80,8 @@ public class StoreService {
   var prior=db.queryForList("SELECT order_id,request_hash FROM storefront_orders WHERE username=? AND request_key=?",username,body.requestKey());
   if(!prior.isEmpty()) {if(!hash.equals(prior.get(0).get("request_hash")))throw bad("Mã yêu cầu đã được dùng cho nội dung khác.");return order((String)prior.get(0).get("order_id"));}
   StoreEnrollmentGuard.requireAccount(db,username);
+  // Release stale unpaid reservations for this user before duplicate-order checks.
+  db.update("UPDATE storefront_orders o SET status='CANCELLED',payment_status='UNPAID' WHERE o.username=? AND o.status='PENDING' AND NOT ("+StoreEnrollmentGuard.RESERVED+")",username);
   for(String courseId:rows.stream().map(CartRow::courseId).sorted().toList())
    if(db.queryForList("SELECT course_id FROM courses WHERE course_id=? FOR SHARE",courseId).isEmpty())throw bad("Khóa học không còn tồn tại.");
   for(var row:rows) {
@@ -135,7 +141,7 @@ public class StoreService {
   db.queryForObject("SELECT order_id FROM storefront_orders WHERE order_id=? FOR UPDATE",String.class,orderId);
   order=order(orderId);if("CONFIRMED".equals(order.status()))return order;if(!"PENDING".equals(order.status()))throw bad("Đơn đã hủy.");
   if("PAID".equals(order.paymentStatus())&&!StoreEnrollmentGuard.onLeave(db,order.username())) {
-   classes.enrollPaidOrder(orderId);return order(orderId);
+   classes.confirmStoreOrder(orderId,actor,false);return order(orderId);
   }
   if(body==null)throw bad("Cần lý do xác nhận và hạn đóng học phí.");
   if(body.note()==null||body.note().isBlank()||body.note().length()>500||body.paymentDueDate()==null||body.paymentDueDate().isBefore(LocalDate.now(ZONE)))throw bad("Lý do hoặc hạn đóng học phí không hợp lệ.");
@@ -143,6 +149,18 @@ public class StoreService {
   classes.confirmStoreOrder(orderId,actor,body.reactivate());
   db.update("UPDATE storefront_orders SET payment_due_date=?,confirmation_note=?,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",body.paymentDueDate(),body.note().trim(),actor.getName(),orderId);
   return order(orderId);
+ }
+ @Transactional(readOnly=true)
+ public List<Map<String,Object>> studentAccounts(Authentication actor){
+  requireAdmin(actor);
+  return db.queryForList("SELECT u.username,u.email,u.display_name AS \"fullName\",u.phone,u.status,s.student_id AS \"studentId\",s.status AS \"studentStatus\" FROM users u LEFT JOIN students s ON s.username=u.username WHERE u.role_id='USER' ORDER BY u.username");
+ }
+ @Transactional
+ public void setStudentAccountStatus(Authentication actor,String username,String status){
+  requireAdmin(actor);
+  if(!Set.of("ACTIVE","LOCKED").contains(status))throw bad("Trạng thái không hợp lệ.");
+  if(db.update("UPDATE users SET status=? WHERE username=? AND role_id='USER'",status,username)!=1)throw new ApiException(HttpStatus.NOT_FOUND,"Không tìm thấy tài khoản học viên.");
+  db.update("INSERT INTO audit_logs(audit_log_id,username,action,entity_type,entity_id,description) VALUES (?,?,?,?,?,?)",id("audit-"),actor.getName(),"CHANGE_USER_STATUS","ACCOUNT",username,"Changed USER login status to "+status);
  }
  private void requireAdmin(Authentication actor){
   if(actor==null||actor.getAuthorities().stream().noneMatch(a->"ROLE_ADMIN".equals(a.getAuthority()))||db.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='ADMIN' AND status='ACTIVE'",Integer.class,actor.getName())!=1)throw new ApiException(HttpStatus.FORBIDDEN,"Chỉ Admin được xác nhận.");
@@ -155,7 +173,8 @@ public class StoreService {
   if(!"CONFIRMED".equals(order.status()))throw bad("Cần xác nhận ghi danh trước khi thu tiền thủ công.");
   if("PAID".equals(order.paymentStatus()))throw bad("Đơn đã thanh toán.");
   if(!Set.of("CASH","BANK_TRANSFER").contains(body.method())||body.reference()==null||body.reference().isBlank()||body.amount()==null||body.amount().compareTo(order.amount())!=0)throw bad("Thông tin biên nhận hoặc số tiền không khớp.");
-  if(db.queryForObject("SELECT count(*) FROM payment_attempts WHERE order_id=? AND status IN ('CREATING','PENDING') AND expires_at>CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw bad("Đang có phiên thanh toán online. Cần đối soát trước khi thu tiền thủ công.");
+  if(db.queryForObject("SELECT count(*) FROM payment_attempts WHERE order_id=? AND status IN ('CREATING','PENDING','EXPIRED')",Integer.class,orderId)>0)throw bad("Có giao dịch online chưa xác định kết quả. Cần đối soát với nhà cung cấp trước khi thu tiền thủ công.");
+  db.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))::text",String.class,body.method()+":"+body.reference().trim());
   if(db.queryForObject("SELECT count(*) FROM storefront_orders WHERE payment_method=? AND receipt_reference=?",Integer.class,body.method(),body.reference().trim())>0)throw bad("Mã biên nhận đã được sử dụng.");
   db.update("UPDATE storefront_orders SET payment_status='PAID',paid_at=CURRENT_TIMESTAMP,payment_method=?,receipt_reference=?,received_by=? WHERE order_id=?",body.method(),body.reference().trim(),actor.getName(),orderId);
   db.update("INSERT INTO audit_logs(audit_log_id,username,action,entity_type,entity_id,description) VALUES (?,?,?,?,?,?)",id("audit-"),actor.getName(),"RECEIVE_TUITION","STORE_ORDER",orderId,"Received full tuition by "+body.method());

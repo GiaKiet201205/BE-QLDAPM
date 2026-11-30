@@ -14,6 +14,8 @@ public final class StoreEnrollmentGuard {
     private static ApiException conflict(String message) {
         return new ApiException(HttpStatus.CONFLICT, message);
     }
+    // Use one reservation predicate everywhere, including manual roster changes.
+    public static final String RESERVED = "o.status='PENDING' AND (o.payment_status='PAID' OR o.reservation_expires_at>CURRENT_TIMESTAMP OR EXISTS(SELECT 1 FROM payment_attempts a WHERE a.order_id=o.order_id AND a.status IN ('CREATING','PENDING') AND a.expires_at>CURRENT_TIMESTAMP))";
     public static final String ENROLLMENT_ERROR = "Đã thanh toán. Trung tâm cần kiểm tra điều kiện ghi danh và sẽ liên hệ bạn.";
     public static void requireAccount(JdbcTemplate db, String username) {
         if (db.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='USER' AND status='ACTIVE'", Integer.class, username) != 1)
@@ -55,17 +57,28 @@ public final class StoreEnrollmentGuard {
             throw conflict("Mục tiêu ngoài thang điểm hoặc sai bước điểm: "+type);
     }
     public static void validate(JdbcTemplate db,String username,List<String> classIds,String targets,boolean beforePayment) {
+        validate(db,username,classIds,targets,beforePayment,null);
+    }
+    public static void validate(JdbcTemplate db,String username,List<String> classIds,String targets,boolean beforePayment,String orderId) {
         requireAccount(db,username);
         requireNoUnlinkedMatch(db,username);
-        for(String id:classIds) db.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,id);
+        for(String id:classIds.stream().distinct().sorted().toList()) db.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,id);
         String student=linkedStudent(db,username);
         Set<String> courses=new HashSet<>();
         for(String id:classIds) {
             var c=db.queryForMap("SELECT course_id,status,start_date FROM classes WHERE class_id=?",id);
             String course=(String)c.get("course_id");courses.add(course);
-            if(beforePayment && (!"READY".equals(c.get("status")) || ((java.sql.Date)c.get("start_date")).toLocalDate().isBefore(LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")))))
+            if(beforePayment && (!"READY".equals(c.get("status")) || LocalDate.parse(c.get("start_date").toString()).isBefore(LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")))))
                 throw conflict("Lớp không còn nhận thanh toán đăng ký mới.");
             if(!beforePayment && !Set.of("READY","RUNNING").contains(c.get("status")))throw conflict("Lớp không còn nhận ghi danh.");
+            if(beforePayment) {
+                if(db.queryForObject("SELECT count(*) FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE c.class_id=? AND c.storefront_open AND co.published AND co.status='ACTIVE'",Integer.class,id)!=1)
+                    throw conflict("Lớp đã đóng đăng ký.");
+                if(db.queryForObject("SELECT count(*) FROM storefront_order_items i JOIN storefront_orders o ON o.order_id=i.order_id JOIN class_sessions q ON q.class_id=i.class_id AND q.status='PLANNED' JOIN class_sessions p ON p.class_id=? AND p.status='PLANNED' AND p.date=q.date AND p.start_time<q.end_time AND p.end_time>q.start_time WHERE o.username=? AND o.order_id IS DISTINCT FROM ? AND "+RESERVED,Integer.class,id,username,orderId)>0)
+                    throw conflict("Lịch học trùng với đơn đăng ký khác đang giữ chỗ.");
+                if(student!=null && db.queryForObject("SELECT count(*) FROM class_students WHERE student_id=? AND class_id=? AND status='ACTIVE'",Integer.class,student,id)>0)
+                    throw conflict("Bạn đã ghi danh vào lớp này. Liên hệ trung tâm để xử lý đơn.");
+            }
             Map<String,BigDecimal> supplied=readTargets(db,targets,course);
             supplied.forEach((type,v)->score(course,type,v));
             Map<String,BigDecimal> effective=new HashMap<>(supplied);
@@ -108,6 +121,7 @@ public final class StoreEnrollmentGuard {
             student="web-"+UUID.randomUUID();
             db.update("INSERT INTO students(student_id,student_code,full_name,phone,email,status,username) SELECT ?,?,COALESCE(display_name,username),phone,COALESCE(contact_email,email),'Active',username FROM users WHERE username=?",student,"GK-"+UUID.randomUUID().toString().substring(0,20),username);
         }
+        db.update("INSERT INTO audit_logs(audit_log_id,username,action,entity_type,entity_id,description) SELECT ?,?,'REACTIVATE_STUDENT','STUDENT',student_id,'Reactivated during store enrollment from '||status FROM students WHERE student_id=? AND status IN ('Graduated','On Leave')","audit-"+UUID.randomUUID(),username,student);
         db.update("UPDATE students SET status='Active' WHERE student_id=? AND status IN ('Graduated','On Leave')",student);
         String targets=orderTargets(db,orderId);
         for(String course:db.queryForList("SELECT DISTINCT course_id FROM storefront_order_items WHERE order_id=?",String.class,orderId))

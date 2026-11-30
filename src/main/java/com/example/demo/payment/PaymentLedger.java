@@ -23,6 +23,7 @@ public class PaymentLedger {
  @Transactional public void expireZalopay(String id){
   Attempt a=find(id);lock(a.orderId());
   db.update("UPDATE payment_attempts SET status='EXPIRED',pay_url=NULL,qr_data=NULL WHERE attempt_id=? AND provider='ZALOPAY' AND status IN ('CREATING','PENDING') AND expires_at<=CURRENT_TIMESTAMP",id);
+  resetUnpaid(a.orderId());
  }
  @Transactional public boolean retireUnopenedZalopay(String id){
   Attempt a=find(id);lock(a.orderId());
@@ -34,18 +35,21 @@ public class PaymentLedger {
   if(db.update("UPDATE storefront_orders SET status='CANCELLED',payment_status='UNPAID' WHERE order_id=? AND status='PENDING' AND payment_status<>'PAID' AND reservation_expires_at<=CURRENT_TIMESTAMP AND NOT EXISTS(SELECT 1 FROM payment_attempts WHERE order_id=? AND status IN ('CREATING','PENDING') AND expires_at>CURRENT_TIMESTAMP)",orderId,orderId)==1)
     db.update("UPDATE payment_attempts SET status='EXPIRED',result_code='ORDER_CANCELLED',pay_url=NULL,qr_data=NULL,expires_at=CURRENT_TIMESTAMP WHERE order_id=? AND status IN ('CREATING','PENDING')",orderId);
  }
+ private void resetUnpaid(String orderId){
+  db.update("UPDATE storefront_orders SET payment_status='UNPAID' WHERE order_id=? AND payment_status='PENDING' AND NOT EXISTS(SELECT 1 FROM payment_attempts WHERE order_id=? AND status IN ('CREATING','PENDING'))",orderId,orderId);
+ }
  private void lock(String orderId){String username=db.queryForList("SELECT username FROM storefront_orders WHERE order_id=?",String.class,orderId).stream().findFirst().orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"Không tìm thấy đơn."));db.queryForObject("SELECT username FROM users WHERE username=? FOR UPDATE",String.class,username);db.queryForObject("SELECT order_id FROM storefront_orders WHERE order_id=? FOR UPDATE",String.class,orderId);}
  private void owner(String username,String orderId){if(username==null||db.queryForObject("SELECT count(*) FROM storefront_orders o JOIN users u ON u.username=o.username WHERE o.order_id=? AND o.username=? AND u.role_id='USER' AND u.status='ACTIVE'",Integer.class,orderId,username)!=1)throw new ApiException(HttpStatus.NOT_FOUND,"Không tìm thấy đơn đăng ký của bạn.");}
  @Transactional
  public Attempt prepare(String username,String orderId,String provider){
-  owner(username,orderId);lock(orderId);
+  owner(username,orderId);lock(orderId);owner(username,orderId);
   Map<String,Object> order=db.queryForMap("SELECT status,payment_status,amount FROM storefront_orders WHERE order_id=?",orderId);
   if("PAID".equals(order.get("payment_status")))throw conflict("Đơn đã thanh toán. Vui lòng xem kết quả.");
   if("CANCELLED".equals(order.get("status")))throw conflict("Đơn đã hủy, không thể thanh toán.");
   if("PENDING".equals(order.get("status"))) {
    if(db.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND reservation_expires_at<=CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw conflict("Đơn đã hết hạn giữ chỗ.");
    com.example.demo.storefront.StoreEnrollmentGuard.requirePaymentAllowed(db,username);
-   com.example.demo.storefront.StoreEnrollmentGuard.validate(db,username,com.example.demo.storefront.StoreEnrollmentGuard.orderClasses(db,orderId),com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(db,orderId),true);
+   com.example.demo.storefront.StoreEnrollmentGuard.validate(db,username,com.example.demo.storefront.StoreEnrollmentGuard.orderClasses(db,orderId),com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(db,orderId),true,orderId);
   }
   BigDecimal amount=(BigDecimal)order.get("amount");
   long vnd;try{vnd=amount.longValueExact();}catch(ArithmeticException ex){throw conflict("Học phí phải là số VND nguyên.");}
@@ -58,7 +62,7 @@ public class PaymentLedger {
   db.update("UPDATE storefront_orders SET payment_status='PENDING' WHERE order_id=?",orderId);return find(id);
  }
  @Transactional public Attempt created(String id,String payUrl,String qr){Attempt a=find(id);lock(a.orderId());db.update("UPDATE payment_attempts SET status='PENDING',pay_url=?,qr_data=? WHERE attempt_id=? AND status='CREATING'",payUrl,qr,id);return find(id);}
- @Transactional public void failedCreation(String id){Attempt a=find(id);lock(a.orderId());db.update("UPDATE payment_attempts SET status='FAILED',result_code='CREATE_FAILED' WHERE attempt_id=? AND status='CREATING'",id);}
+ @Transactional public void failedCreation(String id){Attempt a=find(id);lock(a.orderId());db.update("UPDATE payment_attempts SET status='FAILED',result_code='CREATE_FAILED' WHERE attempt_id=? AND status='CREATING'",id);resetUnpaid(a.orderId());}
  @Transactional
  public Receipt receive(String id,String provider,BigDecimal amount,boolean success,String tx,String code){
   Attempt before=find(id);lock(before.orderId());Attempt a=find(id);
@@ -76,6 +80,7 @@ public class PaymentLedger {
      db.update("UPDATE payment_attempts SET status='EXPIRED',result_code='ORDER_CANCELLED',pay_url=NULL,qr_data=NULL,expires_at=CURRENT_TIMESTAMP WHERE order_id=? AND status IN ('CREATING','PENDING')",a.orderId());
     }
    }
+   resetUnpaid(a.orderId());
    return new Receipt(a.orderId(),false);
   }
   if(tx==null||tx.isBlank()||"0".equals(tx)||tx.length()>100)throw conflict("Thiếu mã giao dịch thành công.");

@@ -216,6 +216,9 @@ public class StudentManagementService {
             Authentication authentication
     ) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
         validateStudentRequest(request, studentId);
 
@@ -253,6 +256,9 @@ public class StudentManagementService {
     @Transactional
     public void deleteStudent(String studentId, Authentication authentication) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
 
         if (jdbc.queryForObject("SELECT count(*) FROM storefront_orders o JOIN students s ON s.username=o.username WHERE s.student_id=?",Integer.class,studentId)>0) {
@@ -283,6 +289,9 @@ public class StudentManagementService {
             Authentication authentication
     ) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
         String nextStatus = normalizeStatus(request.status());
 

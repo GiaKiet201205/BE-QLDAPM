@@ -1,6 +1,7 @@
 package com.example.demo.service;
 
 import com.example.demo.dto.ClassDtos.*;
+import com.example.demo.storefront.StoreEnrollmentGuard;
 import com.example.demo.entity.*;
 import com.example.demo.exception.ApiException;
 import com.example.demo.repository.*;
@@ -480,12 +481,12 @@ public class ClassManagementService {
 
         List<String> affected = new ArrayList<>();
         for (String studentId : ids) {
-            Student student = studentRepository.findById(studentId)
-                    .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
-                            "Student not found: " + studentId));
-            // Serialize concurrent enrollment/timetable mutations for this student.
-            jdbc.queryForObject("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",
-                    String.class, studentId);
+            // Lock before reading the status used by eligibility.
+            if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+                throw new ApiException(HttpStatus.NOT_FOUND,"Student not found: "+studentId);
+            Student student = studentRepository.findById(studentId).orElseThrow();
+            if(jdbc.queryForObject("SELECT count(*) FROM storefront_orders o JOIN storefront_order_items i ON i.order_id=o.order_id JOIN students s ON s.username=o.username WHERE s.student_id=? AND i.class_id=? AND "+StoreEnrollmentGuard.RESERVED,Integer.class,studentId,classId)>0)
+                throw new ApiException(HttpStatus.CONFLICT,"Student has a pending website registration for this class; confirm it in Website orders.");
             EligibilityResponse eligibility = eligibility(student, classItem);
             if (!eligibility.eligible()) {
                 throw new ApiException(HttpStatus.CONFLICT,
@@ -500,7 +501,7 @@ public class ClassManagementService {
             int remaining = jdbc.queryForObject(
                     "SELECT c.capacity - (SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE') " +
                     "- (SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id " +
-                    "WHERE oi.class_id=c.class_id AND o.status='PENDING' AND o.username IS DISTINCT FROM " +
+                    "WHERE oi.class_id=c.class_id AND "+StoreEnrollmentGuard.RESERVED+" AND o.username IS DISTINCT FROM " +
                     "(SELECT username FROM students WHERE student_id=?)) FROM classes c WHERE c.class_id=?",
                     Integer.class, studentId, classId);
             if (remaining <= 0) throw new ApiException(HttpStatus.CONFLICT, "Class capacity is full, including pending website registrations");
@@ -547,6 +548,7 @@ public class ClassManagementService {
         if (jdbc.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='USER' AND status='ACTIVE'",Integer.class,username)!=1) throw new ApiException(HttpStatus.CONFLICT,"Customer account is unavailable");
         List<String> classIds = jdbc.queryForList("SELECT class_id FROM storefront_order_items WHERE order_id=? ORDER BY class_id",String.class,orderId);
         for (String classId : classIds) jdbc.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,classId);
+        StoreEnrollmentGuard.linkedStudent(jdbc,username);
         if(com.example.demo.storefront.StoreEnrollmentGuard.onLeave(jdbc,username)&&(confirmedBy==null||!reactivate))throw new ApiException(HttpStatus.CONFLICT,"Student is on leave; explicit review required");
         if(!"PAID".equals(order.get("payment_status"))&&jdbc.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND reservation_expires_at<=CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw new ApiException(HttpStatus.CONFLICT,"Registration reservation expired");
         com.example.demo.storefront.StoreEnrollmentGuard.validate(jdbc,username,classIds,com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(jdbc,orderId),false);
@@ -558,7 +560,7 @@ public class ClassManagementService {
             if(existing.isPresent()&&"ACTIVE".equals(existing.get().getStatus()))continue;
             EligibilityResponse eligible=eligibility(student,classItem);
             if(!eligible.eligible())throw new ApiException(HttpStatus.CONFLICT,String.join("; ",eligible.reasons()));
-            int remaining=jdbc.queryForObject("SELECT c.capacity-(SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE')-(SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id WHERE oi.class_id=c.class_id AND o.status='PENDING' AND o.username<>?) FROM classes c WHERE c.class_id=?",Integer.class,username,classId);
+            int remaining=jdbc.queryForObject("SELECT c.capacity-(SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE')-(SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id WHERE oi.class_id=c.class_id AND "+StoreEnrollmentGuard.RESERVED+" AND o.username<>?) FROM classes c WHERE c.class_id=?",Integer.class,username,classId);
             if(remaining<=0)throw new ApiException(HttpStatus.CONFLICT,"Class capacity is full");
             ClassStudent member=existing.orElseGet(()->ClassStudent.builder().classStudentId(newId("class-student")).classId(classId).studentId(studentId).joinedAt(Instant.now()).build());
             member.setStatus("ACTIVE");member.setInactiveReason(null);member.setInactivatedAt(null);classStudentRepository.saveAndFlush(member);
@@ -566,7 +568,7 @@ public class ClassManagementService {
         jdbc.update("UPDATE storefront_orders SET status='CONFIRMED',fulfillment_error=CASE WHEN fulfillment_error=? THEN NULL ELSE fulfillment_error END WHERE order_id=?",com.example.demo.storefront.StoreEnrollmentGuard.ENROLLMENT_ERROR,orderId);
         if(confirmedBy!=null)jdbc.update("UPDATE storefront_orders SET confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",confirmedBy,orderId);
         else jdbc.update("UPDATE storefront_orders SET confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",orderId);
-        audit(confirmedBy==null?username:confirmedBy,confirmedBy==null?"PAYMENT_ENROLLMENT":"CONFIRM_STORE_ENROLLMENT",orderId,"Store enrollment confirmed");
+        auditLogRepository.save(AuditLog.builder().auditLogId(newId("audit")).username(confirmedBy==null?username:confirmedBy).action(confirmedBy==null?"PAYMENT_ENROLLMENT":"CONFIRM_STORE_ENROLLMENT").entityType("STORE_ORDER").entityId(orderId).description("Store enrollment confirmed").createdAt(Instant.now()).build());
     }
 
     @Transactional
