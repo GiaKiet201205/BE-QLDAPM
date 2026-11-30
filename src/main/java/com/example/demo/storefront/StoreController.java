@@ -15,6 +15,7 @@ import com.example.demo.storefront.StoreDtos.Enrollment;
 import com.example.demo.storefront.StoreDtos.ManualReceipt;
 import com.example.demo.storefront.StoreDtos.OpeningEdit;
 import com.example.demo.storefront.StoreDtos.Order;
+import com.example.demo.storefront.StoreDtos.ProgramWarning;
 import com.example.demo.storefront.StoreDtos.Profile;
 
 import java.util.*;
@@ -26,7 +27,7 @@ import static com.example.demo.storefront.StoreDtos.*;
 public class StoreController {
  private final StoreService store;
  @PostMapping("/me/enrollment-warnings")
-    public List<String> enrollmentWarnings(
+    public List<ProgramWarning> enrollmentWarnings(
         Authentication actor,
         @Valid @RequestBody CartMerge body
     ) {
@@ -57,7 +58,7 @@ public class StoreController {
  @PostMapping("/admin/orders/{orderId}/receive") public Order receive(Authentication actor,@PathVariable String orderId,@Valid @RequestBody ManualReceipt body){return store.receiveManual(actor,orderId,body);}
  @PostMapping("/admin/orders/{orderId}/reject") public Order reject(@PathVariable String orderId){return store.reject(orderId);}
  @GetMapping("/admin/orders/{orderId}/warnings")
- public List<String> adminEnrollmentWarnings(
+ public List<ProgramWarning> adminEnrollmentWarnings(
      Authentication actor,
      @PathVariable String orderId
  ) {

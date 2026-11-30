@@ -1,6 +1,7 @@
 package com.example.demo.storefront;
 
 import com.example.demo.service.CourseProgram;
+import com.example.demo.storefront.StoreDtos.ProgramWarning;
 import com.example.demo.exception.ApiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -199,83 +200,56 @@ public final class StoreEnrollmentGuard {
         }
         return student;
     }
-    public static List<String> sameProgramWarnings(
-            JdbcTemplate db,
-            String studentId,
-            String newClassId
-    ) {
-        if (studentId == null) {
-            return List.of();
-        }
+    /** Structured data for the website and Admin; keep legacy acknowledgement text for validation. */
+    public static List<ProgramWarning> sameProgramWarningDetails(
+            JdbcTemplate db, String studentId, String newClassId) {
+        if (studentId == null) return List.of();
 
         var selected = db.queryForMap(
-            """
-            SELECT class_id, class_code, course_id
-            FROM classes
-            WHERE class_id = ?
-            """,
-            newClassId
-        );
+                "SELECT class_id,class_code,name,course_id FROM classes WHERE class_id=?", newClassId);
+        String selectedCourseId = (String) selected.get("course_id");
+        String selectedCode = (String) selected.get("class_code");
+        String selectedName = (String) selected.get("name");
 
-        String selectedCourseId =
-                (String) selected.get("course_id");
-
-        String selectedCode =
-                (String) selected.get("class_code");
-
-        List<Map<String, Object>> activeClasses = db.queryForList(
-            """
-            SELECT c.class_id, c.class_code, c.course_id
-            FROM class_students cs
-            JOIN classes c
-            ON c.class_id = cs.class_id
-            WHERE cs.student_id = ?
-            AND cs.status = 'ACTIVE'
-            AND c.status IN ('DRAFT', 'READY', 'RUNNING')
-            AND c.class_id <> ?
-            ORDER BY c.class_code, c.class_id
-            """,
-            studentId,
-            newClassId
-        );
-
-        List<String> warnings = new ArrayList<>();
-
+        List<Map<String, Object>> activeClasses = db.queryForList("""
+                SELECT c.class_id,c.class_code,c.name,c.course_id
+                FROM class_students cs
+                JOIN classes c ON c.class_id=cs.class_id
+                WHERE cs.student_id=? AND cs.status='ACTIVE'
+                  AND c.status IN ('DRAFT','READY','RUNNING') AND c.class_id<>?
+                ORDER BY c.class_code,c.class_id
+                """, studentId, newClassId);
+        List<ProgramWarning> warnings = new ArrayList<>();
+        Map<String, BigDecimal> newTargets = requirements(db, newClassId);
         for (Map<String, Object> current : activeClasses) {
-            String currentCourseId =
-                    (String) current.get("course_id");
+            String currentCourseId = (String) current.get("course_id");
+            if (!CourseProgram.sameProgram(currentCourseId, selectedCourseId)) continue;
 
-            if (
-                !CourseProgram.sameProgram(
-                    currentCourseId,
-                    selectedCourseId
-                )
-            ) {
-                continue;
-            }
-
-            String currentClassId =
-                    (String) current.get("class_id");
-
-            Map<String, BigDecimal> oldTargets =
-                    requirements(db, currentClassId);
-
-            Map<String, BigDecimal> newTargets =
-                    requirements(db, newClassId);
-
-            String message =
-                    "Bạn đang học lớp "
-                    + current.get("class_code")
+            Map<String, BigDecimal> oldTargets = requirements(db, (String) current.get("class_id"));
+            String message = "Bạn đang học lớp " + current.get("class_code")
                     + " (Target: " + oldTargets + "). "
-                    + "Lớp đăng ký mới "
-                    + selectedCode
+                    + "Lớp đăng ký mới " + selectedCode
                     + " (Target: " + newTargets + ") "
                     + "thuộc cùng chương trình đào tạo.";
 
-            warnings.add(message);
+            warnings.add(new ProgramWarning(
+                    message,
+                    CourseProgram.canonicalCourseId(selectedCourseId),
+                    (String) current.get("class_code"),
+                    (String) current.get("name"),
+                    oldTargets,
+                    selectedCode,
+                    selectedName,
+                    newTargets));
         }
-
         return warnings;
+    }
+
+    /** Keep the exact acknowledgement contract used by checkout, Admin and class assignment. */
+    public static List<String> sameProgramWarnings(
+            JdbcTemplate db, String studentId, String newClassId) {
+        return sameProgramWarningDetails(db, studentId, newClassId)
+                .stream().map(ProgramWarning::acknowledgement).toList();
     }
     public static void validateAmount(BigDecimal amount) {
         try {long value=amount.longValueExact();if(value<1000||value>9999999999L)throw conflict("Học phí nằm ngoài phạm vi thanh toán trực tuyến.");}

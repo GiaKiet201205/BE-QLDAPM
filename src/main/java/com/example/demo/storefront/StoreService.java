@@ -94,37 +94,26 @@ public class StoreService {
  public List<CartRow> mergeCart(Authentication actor,List<CartRow> rows){String username=customer(actor);userLock(username);for(var row:rows){validateSelection(row);db.update("INSERT INTO storefront_cart_items(username,course_id,class_id) VALUES (?,?,?) ON CONFLICT(username,course_id) DO UPDATE SET class_id=excluded.class_id",username,row.courseId(),row.classId());}return readCart(username);}
  @Transactional
  public List<CartRow> removeCart(Authentication actor,String courseId){String username=customer(actor);userLock(username);db.update("DELETE FROM storefront_cart_items WHERE username=? AND course_id=?",username,courseId);return readCart(username);}
- private List<String> sameProgramWarnings(
-          String username,
-          List<CartRow> rows
-  ) {
-      String studentId = db.queryForList(
-          """
-          SELECT student_id
-          FROM students
-          WHERE username = ?
-          """,
-          String.class,
-          username
-      ).stream().findFirst().orElse(null);
-
-      Set<String> warnings = new TreeSet<>();
-
+ private List<ProgramWarning> sameProgramWarningDetails(
+          String username, List<CartRow> rows) {
+      String studentId = db.queryForList("""
+          SELECT student_id FROM students WHERE username = ?
+          """, String.class, username).stream().findFirst().orElse(null);
+      Map<String, ProgramWarning> warnings = new TreeMap<>();
       for (CartRow row : rows) {
-          warnings.addAll(
-              StoreEnrollmentGuard.sameProgramWarnings(
-                  db,
-                  studentId,
-                  row.classId()
-              )
-          );
+          for (ProgramWarning warning :
+                  StoreEnrollmentGuard.sameProgramWarningDetails(db, studentId, row.classId())) {
+              warnings.putIfAbsent(warning.acknowledgement(), warning);
+          }
       }
-
-      return new ArrayList<>(warnings);
+      return new ArrayList<>(warnings.values());
   }
-
+  private List<String> sameProgramWarnings(String username, List<CartRow> rows) {
+      return sameProgramWarningDetails(username, rows)
+              .stream().map(ProgramWarning::acknowledgement).toList();
+  }
   @Transactional(readOnly = true)
-  public List<String> enrollmentWarnings(
+  public List<ProgramWarning> enrollmentWarnings(
           Authentication actor,
           List<CartRow> rows
   ) {
@@ -134,7 +123,7 @@ public class StoreService {
           validateSelection(row);
       }
 
-      return sameProgramWarnings(username, rows);
+      return sameProgramWarningDetails(username, rows);
   }
  @Transactional
  public Order checkout(Authentication actor,Checkout body){
@@ -355,7 +344,7 @@ public class StoreService {
  @Transactional(readOnly=true)
  public List<Map<String,Object>> consultations(){return db.queryForList("SELECT consultation_id AS id,full_name AS \"fullName\",phone,email,category,message,status,created_at AS \"createdAt\" FROM storefront_consultations ORDER BY created_at DESC LIMIT 200");}
  @Transactional(readOnly = true)
-  public List<String> adminEnrollmentWarnings(
+  public List<ProgramWarning> adminEnrollmentWarnings(
           Authentication actor,
           String orderId
   ) {
@@ -373,7 +362,7 @@ public class StoreService {
           )
           .toList();
 
-      return sameProgramWarnings(
+      return sameProgramWarningDetails(
           existing.username(),
           rows
       );

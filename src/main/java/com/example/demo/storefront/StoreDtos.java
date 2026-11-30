@@ -12,6 +12,10 @@ public class StoreDtos {
   String target,BigDecimal price,String image,String entry,String description,List<String> outcomes,List<String> syllabus,boolean featured,boolean published) {}
  public record Opening(String id,String code,String courseId,String date,String time,String location,String mode,int seats,int capacity,boolean open,Map<String,BigDecimal> requiredTargets) {}
  public record Catalog(List<Course> courses,List<Opening> classes) {}
+ // The acknowledgement preserves existing consent checks; presentation fields are separate.
+ public record ProgramWarning(String acknowledgement,String programId,
+  String currentClassCode,String currentClassName,Map<String,BigDecimal> currentTargets,
+  String newClassCode,String newClassName,Map<String,BigDecimal> newTargets) {}
  public record CartRow(@NotBlank @Size(max=50) String courseId,@NotBlank @Size(max=50) String classId) {}
  public record CartMerge(@NotNull @Size(max=30) List<@Valid CartRow> items) {}
  public record Profile(@NotBlank @Size(max=100) String fullName,

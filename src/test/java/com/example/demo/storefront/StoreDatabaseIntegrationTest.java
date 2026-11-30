@@ -38,6 +38,30 @@ class StoreDatabaseIntegrationTest {
   db.update("INSERT INTO courses(course_id,name,status,price,category) VALUES (?,'Integration course','ACTIVE',1234567,'TOEIC')",course);
   db.update("INSERT INTO classes(class_id,course_id,class_code,name,start_date,end_date,status,storefront_open,capacity,location,schedule_label) VALUES (?,?,?,'Integration class',?,?,'READY',true,2,'Test campus','Test schedule')",cl,course,cl,LocalDate.now().plusDays(7),LocalDate.now().plusDays(70));
  }
+ @Test void structuredWarningsPreserveConsentForUserAndAdmin(){
+  String student="store_student_"+UUID.randomUUID().toString().substring(0,8);
+  String currentClass="store_running_"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",student,student,"Student with TOEIC target",a);
+  db.update("INSERT INTO classes(class_id,course_id,class_code,name,start_date,end_date,status,storefront_open,capacity,location,schedule_label) VALUES (?,?,?,'TOEIC 950+',?,?,'RUNNING',false,10,'Test campus','Existing schedule')",
+          currentClass,course,currentClass,LocalDate.now().minusDays(4),LocalDate.now().plusDays(90));
+  db.update("INSERT INTO class_students(class_student_id,class_id,student_id,status) VALUES (?,?,?,'ACTIVE')","member-"+UUID.randomUUID(),currentClass,student);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),currentClass,"LR_TOTAL",950);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),cl,"LR_TOTAL",650);
+
+  var details=store.enrollmentWarnings(a(),List.of(new CartRow(course,cl)));
+  assertEquals(1,details.size());
+  ProgramWarning warning=details.get(0);
+  assertEquals(course,warning.programId());
+  assertEquals(currentClass,warning.currentClassCode());
+  assertEquals(950,warning.currentTargets().get("LR_TOTAL").intValue());
+  assertEquals(650,warning.newTargets().get("LR_TOTAL").intValue());
+  assertEquals(List.of(warning.acknowledgement()),StoreEnrollmentGuard.sameProgramWarnings(db,student,cl));
+  assertThrows(ApiException.class,()->store.checkout(a(),checkout("warning-not-acknowledged")));
+  var order=store.checkout(a(),new Checkout("warning-acknowledged",List.of(new CartRow(course,cl)),profile(),List.of(warning.acknowledgement())));
+  assertEquals(1,store.adminEnrollmentWarnings(actor(admin,"ADMIN"),order.id()).size());
+  assertThrows(ApiException.class,()->store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"manual",false)));
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"manual",false,List.of(warning.acknowledgement()))).status());
+ }
  @Test void catalogReadsCurrentDatabaseAndRespectsPublication(){
   assertTrue(store.catalog(false).courses().stream().anyMatch(c->c.id().equals(course)&&c.price().compareTo(new BigDecimal("1234567"))==0));
   db.update("UPDATE courses SET name='Updated in database',price=777 WHERE course_id=?",course);
