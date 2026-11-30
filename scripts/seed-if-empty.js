@@ -8,12 +8,16 @@ async function main() {
   let isEmpty;
 
   try {
+    // Migrations bootstrap public course/class rows on a fresh database.
+    // Those rows must not prevent the first-run demo seed from creating login accounts.
+    // Never refresh a populated database automatically.
     const counts = await Promise.all([
       prisma.role.count(),
       prisma.user.count(),
-      prisma.course.count(),
-      prisma.class.count(),
       prisma.student.count(),
+      prisma.employee.count(),
+      prisma.classStudent.count(),
+      prisma.storeOrder.count(),
     ]);
     isEmpty = counts.every((count) => count === 0);
 
