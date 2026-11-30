@@ -41,7 +41,7 @@ public class StoreService {
  private static final String OCCUPIED="(SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE') + (SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id WHERE oi.class_id=c.class_id AND o.status='PENDING')";
  private List<Opening> openings(boolean management) {
   return db.query("SELECT c.*, GREATEST(0,c.capacity-("+OCCUPIED+")) AS seats FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE "+(management?"true":"co.status='ACTIVE' AND co.published AND c.storefront_open AND c.status='READY' AND c.start_date>=?")+" ORDER BY c.start_date,c.class_id",
-   (r,n)->new Opening(r.getString("class_id"),r.getString("class_code"),r.getString("course_id"),r.getDate("start_date").toLocalDate().toString(),Objects.toString(r.getString("schedule_label"),"Lịch chi tiết đang cập nhật"),Objects.toString(r.getString("location"),"Liên hệ trung tâm"),r.getString("delivery_mode"),r.getInt("seats"),r.getInt("capacity"),r.getBoolean("storefront_open")),management?new Object[]{}:new Object[]{LocalDate.now(ZONE)});
+   (r,n)->new Opening(r.getString("class_id"),r.getString("class_code"),r.getString("course_id"),r.getDate("start_date").toLocalDate().toString(),Objects.toString(r.getString("schedule_label"),"Lịch chi tiết đang cập nhật"),Objects.toString(r.getString("location"),"Liên hệ trung tâm"),r.getString("delivery_mode"),r.getInt("seats"),r.getInt("capacity"),r.getBoolean("storefront_open"),StoreEnrollmentGuard.requirements(db,r.getString("class_id"))),management?new Object[]{}:new Object[]{LocalDate.now(ZONE)});
  }
  @Transactional(readOnly=true)
  public Catalog catalog(boolean management){return new Catalog(db.query("SELECT * FROM courses WHERE "+(management?"true":"status='ACTIVE' AND published")+" ORDER BY featured DESC,created_at,course_id",this::course),openings(management));}
@@ -72,9 +72,13 @@ public class StoreService {
   String username=customer(actor);userLock(username);
   List<CartRow> rows=body.items().stream().sorted(Comparator.comparing(CartRow::classId)).toList();
   if(rows.stream().map(CartRow::classId).distinct().count()!=rows.size() || rows.stream().map(CartRow::courseId).distinct().count()!=rows.size())throw bad("Mỗi khóa học chỉ chọn một lớp trong một đơn đăng ký.");
-  String hash=SocialCrypto.hash(encode(rows));
+  var targets=body.targets()==null?Map.<String,Map<String,BigDecimal>>of():body.targets();
+  if(targets.size()>20 || targets.values().stream().anyMatch(v->v==null||v.size()>30||v.values().stream().anyMatch(Objects::isNull)))throw bad("Mục tiêu học tập không hợp lệ.");
+  String targetJson=encode(new TreeMap<>(targets));
+  String hash=SocialCrypto.hash(encode(rows)+targetJson);
   var prior=db.queryForList("SELECT order_id,request_hash FROM storefront_orders WHERE username=? AND request_key=?",username,body.requestKey());
-  if(!prior.isEmpty()) {if(!hash.equals(prior.get(0).get("request_hash")))throw bad("Mã yêu cầu đã được dùng cho nội dung khác.");return order((String)prior.get(0).get("order_id"));}
+  if(!prior.isEmpty()) {if(!hash.equals(prior.get(0).get("request_hash")) && !(targets.isEmpty()&&SocialCrypto.hash(encode(rows)).equals(prior.get(0).get("request_hash"))))throw bad("Mã yêu cầu đã được dùng cho nội dung khác.");return order((String)prior.get(0).get("order_id"));}
+  StoreEnrollmentGuard.requireActive(db,username);
   for(String courseId:rows.stream().map(CartRow::courseId).sorted().toList())
    if(db.queryForList("SELECT course_id FROM courses WHERE course_id=? FOR SHARE",courseId).isEmpty())throw bad("Khóa học không còn tồn tại.");
   for(var row:rows) {
@@ -86,10 +90,10 @@ public class StoreService {
    if(db.queryForObject("SELECT count(*) FROM class_students cs JOIN students s ON s.student_id=cs.student_id WHERE s.username=? AND cs.class_id=? AND cs.status='ACTIVE'",Integer.class,username,row.classId())>0)throw bad("Bạn đã ghi danh vào lớp này.");
   }
   saveProfile(username,body.profile());
-  // A verified account creates its own student record. Never merge students by email.
-  if(db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,username)==0){String studentId=id("web-");db.update("INSERT INTO students(student_id,student_code,full_name,phone,email,status,username) VALUES (?,?,?,?,?,'Active',?)",studentId,"GK-"+UUID.randomUUID().toString().substring(0,20),body.profile().fullName().trim(),body.profile().phone(),body.profile().email().trim(),username);}
+  StoreEnrollmentGuard.validate(db,username,rows.stream().map(CartRow::classId).toList(),targetJson,true);
   BigDecimal amount=rows.stream().map(row->db.queryForObject("SELECT price FROM courses WHERE course_id=?",BigDecimal.class,row.courseId())).reduce(BigDecimal.ZERO,BigDecimal::add);
-  String orderId=id("gk-");db.update("INSERT INTO storefront_orders(order_id,username,request_key,request_hash,amount) VALUES (?,?,?,?,?)",orderId,username,body.requestKey(),hash,amount);
+  StoreEnrollmentGuard.validateAmount(amount);
+  String orderId=id("gk-");db.update("INSERT INTO storefront_orders(order_id,username,request_key,request_hash,amount,learning_targets) VALUES (?,?,?,?,?,?::jsonb)",orderId,username,body.requestKey(),hash,amount,targetJson);
   for(var row:rows){db.update("INSERT INTO storefront_order_items(order_id,class_id,course_id,course_title,class_code,amount) SELECT ?,c.class_id,co.course_id,co.name,c.class_code,co.price FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE c.class_id=?",orderId,row.classId());db.update("DELETE FROM storefront_cart_items WHERE username=? AND course_id=? AND class_id=?",username,row.courseId(),row.classId());}
   return order(orderId);
  }
@@ -128,12 +132,8 @@ public class StoreService {
   Order order=order(orderId);userLock(order.username());
   db.queryForObject("SELECT order_id FROM storefront_orders WHERE order_id=? FOR UPDATE",String.class,orderId);
   order=order(orderId);if("CONFIRMED".equals(order.status()))return order;if(!"PENDING".equals(order.status()))throw bad("Đơn đã hủy.");
-  String student=db.queryForObject("SELECT student_id FROM students WHERE username=?",String.class,order.username());
-  for(var item:order.items().stream().sorted(Comparator.comparing(OrderItem::classId)).toList()){
-   db.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,item.classId());
-   if(db.queryForObject("SELECT count(*) FROM class_students WHERE class_id=? AND student_id=? AND status='ACTIVE'",Integer.class,item.classId(),student)==0)classes.addStudents(item.classId(),new AddStudentsRequest(List.of(student)),actor);
-  }
-  db.update("UPDATE storefront_orders SET status='CONFIRMED' WHERE order_id=?",orderId);return order(orderId);
+  if(!"PAID".equals(order.paymentStatus()))throw bad("Đơn chưa thanh toán, không thể xác nhận ghi danh.");
+  classes.enrollPaidOrder(orderId);return order(orderId);
  }
  @Transactional
  public String createCourse(CourseEdit body){String courseId=id("course-");db.update("INSERT INTO courses(course_id,name,status) VALUES (?,?,'ACTIVE')",courseId,body.title().trim());editCourse(courseId,body);return courseId;}

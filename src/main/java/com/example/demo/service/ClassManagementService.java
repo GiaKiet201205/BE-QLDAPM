@@ -539,7 +539,8 @@ public class ClassManagementService {
         if (jdbc.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='USER' AND status='ACTIVE'",Integer.class,username)!=1) throw new ApiException(HttpStatus.CONFLICT,"Customer account is unavailable");
         List<String> classIds = jdbc.queryForList("SELECT class_id FROM storefront_order_items WHERE order_id=? ORDER BY class_id",String.class,orderId);
         for (String classId : classIds) jdbc.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,classId);
-        String studentId=jdbc.queryForObject("SELECT student_id FROM students WHERE username=? FOR UPDATE",String.class,username);
+        com.example.demo.storefront.StoreEnrollmentGuard.validate(jdbc,username,classIds,com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(jdbc,orderId),false);
+        String studentId=com.example.demo.storefront.StoreEnrollmentGuard.ensureStudent(jdbc,username,orderId);
         Student student=studentRepository.findById(studentId).orElseThrow();
         for(String classId:classIds){
             AcademicClass classItem=requireClass(classId);
@@ -552,7 +553,7 @@ public class ClassManagementService {
             ClassStudent member=existing.orElseGet(()->ClassStudent.builder().classStudentId(newId("class-student")).classId(classId).studentId(studentId).joinedAt(Instant.now()).build());
             member.setStatus("ACTIVE");member.setInactiveReason(null);member.setInactivatedAt(null);classStudentRepository.saveAndFlush(member);
         }
-        jdbc.update("UPDATE storefront_orders SET status='CONFIRMED' WHERE order_id=?",orderId);
+        jdbc.update("UPDATE storefront_orders SET status='CONFIRMED',fulfillment_error=CASE WHEN fulfillment_error=? THEN NULL ELSE fulfillment_error END WHERE order_id=?",com.example.demo.storefront.StoreEnrollmentGuard.ENROLLMENT_ERROR,orderId);
         audit(username,"PAYMENT_ENROLLMENT",orderId,"Automatically enrolled after verified gateway payment");
     }
 

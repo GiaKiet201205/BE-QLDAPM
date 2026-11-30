@@ -619,6 +619,7 @@ model StoreCartItem {
  @@map("storefront_cart_items")
 }
 model StoreOrder {
+ learningTargets Json @default("{}") @map("learning_targets") @db.JsonB
  paymentStatus String @default("UNPAID") @map("payment_status") @db.VarChar(20)
  paidAt DateTime? @map("paid_at") @db.Timestamptz(6)
  fulfillmentError String? @map("fulfillment_error") @db.VarChar(500)
