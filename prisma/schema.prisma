@@ -619,6 +619,15 @@ model StoreCartItem {
  @@map("storefront_cart_items")
 }
 model StoreOrder {
+ reservationExpiresAt DateTime @default(dbgenerated("(CURRENT_TIMESTAMP + '24:00:00'::interval)")) @map("reservation_expires_at") @db.Timestamptz(6)
+ paymentDueDate DateTime? @map("payment_due_date") @db.Date
+ confirmationNote String? @map("confirmation_note") @db.VarChar(500)
+ confirmedBy String? @map("confirmed_by") @db.VarChar(50)
+ confirmedAt DateTime? @map("confirmed_at") @db.Timestamptz(6)
+ paymentMethod String? @map("payment_method") @db.VarChar(20)
+ receiptReference String? @map("receipt_reference") @db.VarChar(100)
+ receivedBy String? @map("received_by") @db.VarChar(50)
+ learningTargets Json @default("{}") @map("learning_targets") @db.JsonB
  paymentStatus String @default("UNPAID") @map("payment_status") @db.VarChar(20)
  paidAt DateTime? @map("paid_at") @db.Timestamptz(6)
  fulfillmentError String? @map("fulfillment_error") @db.VarChar(500)

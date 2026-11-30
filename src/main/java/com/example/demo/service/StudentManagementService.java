@@ -216,6 +216,9 @@ public class StudentManagementService {
             Authentication authentication
     ) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
         validateStudentRequest(request, studentId);
 
@@ -238,10 +241,29 @@ public class StudentManagementService {
     }
 
     @Transactional
+    public StudentDetailResponse linkAccount(String studentId,String username,Authentication authentication) {
+        Actor actor=requireAdmin(authentication);
+        username=username.trim();
+        if(jdbc.queryForList("SELECT username FROM users WHERE username=? AND role_id='USER' FOR UPDATE",String.class,username).isEmpty())throw new ApiException(HttpStatus.NOT_FOUND,"USER account not found");
+        requireStudent(studentId);
+        jdbc.queryForObject("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId);
+        if(jdbc.queryForObject("SELECT count(*) FROM students WHERE username=? AND student_id<>?",Integer.class,username,studentId)>0)throw new ApiException(HttpStatus.CONFLICT,"USER already linked to another student");
+        if(jdbc.update("UPDATE students SET username=? WHERE student_id=? AND (username IS NULL OR username=?)",username,studentId,username)!=1)throw new ApiException(HttpStatus.CONFLICT,"Student already linked to another account");
+        audit(actor.username(),"LINK_USER_ACCOUNT",studentId,"Linked USER "+username);
+        return getStudent(studentId,authentication);
+    }
+
+    @Transactional
     public void deleteStudent(String studentId, Authentication authentication) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
 
+        if (jdbc.queryForObject("SELECT count(*) FROM storefront_orders o JOIN students s ON s.username=o.username WHERE s.student_id=?",Integer.class,studentId)>0) {
+            throw new ApiException(HttpStatus.CONFLICT,"Cannot delete student with registration history");
+        }
         if (!classStudentRepository.findByStudentId(studentId).isEmpty()
                 || studentResultRepository.existsByStudentId(studentId)) {
             throw new ApiException(HttpStatus.CONFLICT,
@@ -267,6 +289,9 @@ public class StudentManagementService {
             Authentication authentication
     ) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
         String nextStatus = normalizeStatus(request.status());
 
@@ -276,6 +301,9 @@ public class StudentManagementService {
                     "Cannot change student status from " + student.getStatus() + " to " + nextStatus);
         }
 
+        if ("Graduated".equals(nextStatus) && jdbc.queryForObject("SELECT count(*) FROM class_students cs JOIN classes c ON c.class_id=cs.class_id WHERE cs.student_id=? AND cs.status='ACTIVE' AND c.status IN ('DRAFT','READY','RUNNING')",Integer.class,studentId)>0) {
+            throw new ApiException(HttpStatus.CONFLICT,"Student still has unfinished classes");
+        }
         String previous = student.getStatus();
         student.setStatus(nextStatus);
         studentRepository.save(student);

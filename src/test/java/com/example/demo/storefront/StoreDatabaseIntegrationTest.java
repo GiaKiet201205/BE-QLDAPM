@@ -53,10 +53,10 @@ class StoreDatabaseIntegrationTest {
   store.mergeCart(a(),List.of(new CartRow(course,cl)));var order=store.checkout(a(),checkout("same-key"));
   assertEquals("PENDING",order.status());assertEquals(1234567,order.amount().intValue());assertEquals(order.id(),store.checkout(a(),checkout("same-key")).id());
   assertEquals(1,store.orders(a()).size());assertTrue(store.cart(a()).isEmpty());assertTrue(store.orders(b()).isEmpty());
-  assertEquals(1,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
   assertEquals(0,db.queryForObject("SELECT count(*) FROM class_students WHERE class_id=?",Integer.class,cl));
   var updated=store.profile(a(),new Profile("Tên mới","updated@example.invalid","0909999999"));assertEquals(a+"@example.invalid",updated.email());assertEquals("updated@example.invalid",updated.contactEmail());
-  assertEquals("Tên mới",db.queryForObject("SELECT full_name FROM students WHERE username=?",String.class,a));
+  assertEquals("Tên mới",db.queryForObject("SELECT display_name FROM users WHERE username=?",String.class,a));
  }
  @Test void fullClassAndCancellationRespectReservationsAndOwnership(){
   db.update("UPDATE classes SET capacity=1 WHERE class_id=?",cl);var first=store.checkout(a(),checkout("first"));
@@ -65,11 +65,25 @@ class StoreDatabaseIntegrationTest {
   assertEquals("PENDING",store.checkout(b(),checkout("second")).status());
  }
  @Test void confirmAddsRosterExactlyOnceAndConvertsPendingReservation(){
-  var order=store.checkout(a(),checkout("confirm"));store.confirm(actor(admin,"ADMIN"),order.id());store.confirm(actor(admin,"ADMIN"),order.id());
+  var order=store.checkout(a(),checkout("confirm"));store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"Test deferred tuition",false));store.confirm(actor(admin,"ADMIN"),order.id());
   assertEquals("CONFIRMED",store.orders(a()).get(0).status());
   assertEquals(1,store.enrollments(a()).size());assertTrue(store.enrollments(b()).isEmpty());
   assertEquals(1,db.queryForObject("SELECT count(*) FROM class_students WHERE class_id=? AND status='ACTIVE'",Integer.class,cl));
   assertEquals(1,store.catalog(false).classes().stream().filter(c->c.id().equals(cl)).findFirst().orElseThrow().seats());
+ }
+ @Test void derivesTargetsAndRecordsManualTuition(){
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","req-"+UUID.randomUUID(),cl,"LR_TOTAL",650);
+  var order=store.checkout(a(),checkout("targets"));
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
+  order=store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"Pay at campus",false));
+  assertEquals("CONFIRMED",order.status());assertEquals("UNPAID",order.paymentStatus());
+  assertEquals(650,db.queryForObject("SELECT t.target_value FROM student_targets t JOIN students s ON s.student_id=t.student_id WHERE s.username=? AND t.course_id=? AND t.target_type='LR_TOTAL'",BigDecimal.class,a,course).intValue());
+  var paid=store.receiveManual(actor(admin,"ADMIN"),order.id(),new ManualReceipt("CASH","receipt-"+UUID.randomUUID(),order.amount()));
+  assertEquals("PAID",paid.paymentStatus());assertEquals("CASH",paid.paymentMethod());assertEquals(1,store.enrollments(a()).size());
+ }
+ @Test void cancelledCheckoutDoesNotCreateStudent(){
+  var o=store.checkout(a(),checkout("cancel-no-student"));store.cancel(a(),o.id());
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
  }
  @Test void apiProtectsRolesValidatesConsentAndDoesNotAcceptBrowserPrice()throws Exception{
   String token=jwt.generateToken(a,"USER","test-credential-stamp");
