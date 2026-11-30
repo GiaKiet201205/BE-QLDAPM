@@ -3,6 +3,7 @@ package com.example.demo.storefront;
 import com.example.demo.service.CourseProgram;
 import com.example.demo.storefront.StoreDtos.ProgramWarning;
 import com.example.demo.exception.ApiException;
+import com.example.demo.exception.UserFacingMessageFormatter;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import java.math.BigDecimal;
@@ -47,7 +48,7 @@ public final class StoreEnrollmentGuard {
     }
     private static void score(String course,String type,BigDecimal v) {
         if(v==null || v.signum()<0 || v.compareTo(new BigDecimal("999999.99"))>0 || v.stripTrailingZeros().scale()>2 || type.length()>40 || type.isBlank())
-            throw conflict("Mục tiêu học tập không hợp lệ: "+type);
+            throw conflict("Mục tiêu học tập không hợp lệ: "+UserFacingMessageFormatter.label(type));
         String[] range=switch(
             CourseProgram.canonicalCourseId(course) + ":" + type
         ) {
@@ -59,7 +60,7 @@ public final class StoreEnrollmentGuard {
             default -> null;
         };
         if(range!=null && (v.compareTo(new BigDecimal(range[0]))<0 || v.compareTo(new BigDecimal(range[1]))>0 || v.subtract(new BigDecimal(range[0])).remainder(new BigDecimal(range[2])).signum()!=0))
-            throw conflict("Mục tiêu ngoài thang điểm hoặc sai bước điểm: "+type);
+            throw conflict("Mục tiêu nằm ngoài thang điểm hoặc sai bước điểm: "+UserFacingMessageFormatter.label(type));
     }
     public static void validate(JdbcTemplate db,String username,List<String> classIds,String targets,boolean beforePayment) {
         validate(db,username,classIds,targets,beforePayment,null);
@@ -154,9 +155,9 @@ public final class StoreEnrollmentGuard {
 
             Map<String, BigDecimal> oldTargets = requirements(db, (String) current.get("class_id"));
             String message = "Bạn đang học lớp " + current.get("class_code")
-                    + " (Target: " + oldTargets + "). "
+                    + " (mục tiêu: " + UserFacingMessageFormatter.targets(oldTargets) + "). "
                     + "Lớp đăng ký mới " + selectedCode
-                    + " (Target: " + newTargets + ") "
+                    + " (mục tiêu: " + UserFacingMessageFormatter.targets(newTargets) + ") "
                     + "thuộc cùng chương trình đào tạo.";
 
             warnings.add(new ProgramWarning(
