@@ -31,8 +31,12 @@ public class StoreDtos {
       @NotNull @Valid
       Profile profile,
 
-      List<String> acknowledgedWarnings
+      List<String> acknowledgedWarnings,
+      Boolean deferredPayment
   ) {
+      public Checkout(String requestKey,List<CartRow> items,Profile profile,List<String> acknowledgedWarnings) {
+          this(requestKey,items,profile,acknowledgedWarnings,false);
+      }
       public Checkout(
           String requestKey,
           List<CartRow> items,
@@ -90,7 +94,7 @@ public class StoreDtos {
 }
  public record OrderItem(String id,String orderId,String courseId,String classId,String title,String classCode,
   BigDecimal amount,String status,Instant purchasedAt) {}
- public record Order(String id,String username,String fullName,String email,String phone,String status,BigDecimal amount,Instant createdAt,List<OrderItem> items,String paymentStatus,Instant paidAt,String fulfillmentError,java.time.LocalDate paymentDueDate,String confirmationNote,String confirmedBy,Instant confirmedAt,String paymentMethod,String receiptReference,Instant reservationExpiresAt,boolean reviewRequired) {}
+ public record Order(String id,String username,String fullName,String email,String phone,String status,BigDecimal amount,Instant createdAt,List<OrderItem> items,String paymentStatus,Instant paidAt,String fulfillmentError,java.time.LocalDate paymentDueDate,String confirmationNote,String confirmedBy,Instant confirmedAt,String paymentMethod,String receiptReference,Instant reservationExpiresAt,boolean reviewRequired,boolean deferredPayment) {}
  public record Confirm(
     @NotNull java.time.LocalDate paymentDueDate,
 

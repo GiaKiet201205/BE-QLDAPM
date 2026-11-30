@@ -17,7 +17,8 @@ public final class StoreEnrollmentGuard {
         return new ApiException(HttpStatus.CONFLICT, message);
     }
     // Use one reservation predicate everywhere, including manual roster changes.
-    public static final String RESERVED = "o.status='PENDING' AND (o.payment_status='PAID' OR o.reservation_expires_at>CURRENT_TIMESTAMP OR EXISTS(SELECT 1 FROM payment_attempts a WHERE a.order_id=o.order_id AND a.status IN ('CREATING','PENDING') AND a.expires_at>CURRENT_TIMESTAMP))";
+    // Deferred applications require Admin review and do not reserve a seat indefinitely.
+    public static final String RESERVED = "o.status='PENDING' AND NOT o.payment_deferred AND (o.payment_status='PAID' OR o.reservation_expires_at>CURRENT_TIMESTAMP OR EXISTS(SELECT 1 FROM payment_attempts a WHERE a.order_id=o.order_id AND a.status IN ('CREATING','PENDING') AND a.expires_at>CURRENT_TIMESTAMP))";
     public static final String ENROLLMENT_ERROR = "Đã thanh toán. Trung tâm cần kiểm tra điều kiện ghi danh và sẽ liên hệ bạn.";
     public static void requireAccount(JdbcTemplate db, String username) {
         if (db.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='USER' AND status='ACTIVE'", Integer.class, username) != 1)
@@ -85,7 +86,9 @@ public final class StoreEnrollmentGuard {
             }
             Map<String,BigDecimal> supplied=readTargets(db,targets,course);
             supplied.forEach((type,v)->score(course,type,v));
-            Map<String,BigDecimal> effective=new HashMap<>(supplied);
+            // A linked student's own targets are authoritative. The class minimum
+            // captured in the order is not consent to silently upgrade personal targets.
+            Map<String,BigDecimal> effective=student==null?new HashMap<>(supplied):new HashMap<>();
             if (student != null) {
                 String canonicalCourse =
                         CourseProgram.canonicalCourseId(course);
@@ -184,11 +187,7 @@ public final class StoreEnrollmentGuard {
                         course_id,
                         target_type
                     )
-                    DO UPDATE SET
-                        target_value = GREATEST(
-                            student_targets.target_value,
-                            EXCLUDED.target_value
-                        )
+                    DO NOTHING
                     """,
                     "target-" + UUID.randomUUID(),
                     student,

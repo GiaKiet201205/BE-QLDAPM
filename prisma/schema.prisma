@@ -620,6 +620,7 @@ model StoreCartItem {
 }
 model StoreOrder {
  reservationExpiresAt DateTime @default(dbgenerated("(CURRENT_TIMESTAMP + '24:00:00'::interval)")) @map("reservation_expires_at") @db.Timestamptz(6)
+ paymentDeferred Boolean @default(false) @map("payment_deferred")
  paymentDueDate DateTime? @map("payment_due_date") @db.Date
  confirmationNote String? @map("confirmation_note") @db.VarChar(500)
  confirmedBy String? @map("confirmed_by") @db.VarChar(50)

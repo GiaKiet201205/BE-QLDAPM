@@ -588,7 +588,7 @@ public class ClassManagementService {
         for (String classId : classIds) jdbc.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,classId);
         StoreEnrollmentGuard.linkedStudent(jdbc,username);
         if(com.example.demo.storefront.StoreEnrollmentGuard.onLeave(jdbc,username)&&(confirmedBy==null||!reactivate))throw new ApiException(HttpStatus.CONFLICT,"Student is on leave; explicit review required");
-        if(!"PAID".equals(order.get("payment_status"))&&jdbc.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND reservation_expires_at<=CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw new ApiException(HttpStatus.CONFLICT,"Registration reservation expired");
+        if(!"PAID".equals(order.get("payment_status"))&&jdbc.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND NOT payment_deferred AND reservation_expires_at<=CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw new ApiException(HttpStatus.CONFLICT,"Registration reservation expired");
         com.example.demo.storefront.StoreEnrollmentGuard.validate(jdbc,username,classIds,com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(jdbc,orderId),false);
         String studentId=com.example.demo.storefront.StoreEnrollmentGuard.ensureStudent(jdbc,username,orderId);
         Student student=studentRepository.findById(studentId).orElseThrow();

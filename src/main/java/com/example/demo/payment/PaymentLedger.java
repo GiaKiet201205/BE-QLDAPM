@@ -29,10 +29,10 @@ public class PaymentLedger {
   Attempt a=find(id);lock(a.orderId());
   return db.update("UPDATE payment_attempts SET status='EXPIRED',result_code='LINK_UNAVAILABLE',expires_at=CURRENT_TIMESTAMP WHERE attempt_id=? AND provider='ZALOPAY' AND status='CREATING' AND pay_url IS NULL AND NOT EXISTS (SELECT 1 FROM storefront_orders WHERE order_id=? AND payment_status='PAID')",id,a.orderId())==1;
  }
- public List<String> expiredRegistrations(){return db.queryForList("SELECT order_id FROM storefront_orders WHERE status='PENDING' AND payment_status<>'PAID' AND reservation_expires_at<=CURRENT_TIMESTAMP ORDER BY reservation_expires_at LIMIT 100",String.class);}
+ public List<String> expiredRegistrations(){return db.queryForList("SELECT order_id FROM storefront_orders WHERE status='PENDING' AND NOT payment_deferred AND payment_status<>'PAID' AND reservation_expires_at<=CURRENT_TIMESTAMP ORDER BY reservation_expires_at LIMIT 100",String.class);}
  @Transactional public void expireRegistration(String orderId){
   lock(orderId);
-  if(db.update("UPDATE storefront_orders SET status='CANCELLED',payment_status='UNPAID' WHERE order_id=? AND status='PENDING' AND payment_status<>'PAID' AND reservation_expires_at<=CURRENT_TIMESTAMP AND NOT EXISTS(SELECT 1 FROM payment_attempts WHERE order_id=? AND status IN ('CREATING','PENDING') AND expires_at>CURRENT_TIMESTAMP)",orderId,orderId)==1)
+  if(db.update("UPDATE storefront_orders SET status='CANCELLED',payment_status='UNPAID' WHERE order_id=? AND status='PENDING' AND NOT payment_deferred AND payment_status<>'PAID' AND reservation_expires_at<=CURRENT_TIMESTAMP AND NOT EXISTS(SELECT 1 FROM payment_attempts WHERE order_id=? AND status IN ('CREATING','PENDING') AND expires_at>CURRENT_TIMESTAMP)",orderId,orderId)==1)
     db.update("UPDATE payment_attempts SET status='EXPIRED',result_code='ORDER_CANCELLED',pay_url=NULL,qr_data=NULL,expires_at=CURRENT_TIMESTAMP WHERE order_id=? AND status IN ('CREATING','PENDING')",orderId);
  }
  private void resetUnpaid(String orderId){
@@ -43,10 +43,11 @@ public class PaymentLedger {
  @Transactional
  public Attempt prepare(String username,String orderId,String provider){
   owner(username,orderId);lock(orderId);owner(username,orderId);
-  Map<String,Object> order=db.queryForMap("SELECT status,payment_status,amount FROM storefront_orders WHERE order_id=?",orderId);
+  Map<String,Object> order=db.queryForMap("SELECT status,payment_status,amount,payment_deferred FROM storefront_orders WHERE order_id=?",orderId);
   if("PAID".equals(order.get("payment_status")))throw conflict("Đơn đã thanh toán. Vui lòng xem kết quả.");
   if("CANCELLED".equals(order.get("status")))throw conflict("Đơn đã hủy, không thể thanh toán.");
   if("PENDING".equals(order.get("status"))) {
+   if(Boolean.TRUE.equals(order.get("payment_deferred")))throw conflict("Đơn thanh toán sau đang chờ trung tâm xác nhận ghi danh.");
    if(db.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND reservation_expires_at<=CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw conflict("Đơn đã hết hạn giữ chỗ.");
    com.example.demo.storefront.StoreEnrollmentGuard.requirePaymentAllowed(db,username);
    com.example.demo.storefront.StoreEnrollmentGuard.validate(db,username,com.example.demo.storefront.StoreEnrollmentGuard.orderClasses(db,orderId),com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(db,orderId),true,orderId);

@@ -83,6 +83,26 @@ class StoreDatabaseIntegrationTest {
   assertThrows(ApiException.class,()->store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"manual",false)));
   assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"manual",false,List.of(warning.acknowledgement()))).status());
  }
+ @Test void deferredRegistrationDoesNotExpireOrReserveSeatsAndRequiresAdminApproval(){
+  db.update("UPDATE classes SET capacity=1 WHERE class_id=?",cl);
+  var later=store.checkout(a(),new Checkout("deferred",List.of(new CartRow(course,cl)),profile(),List.of(),true));
+  assertTrue(later.deferredPayment());
+  assertEquals(1,store.catalog(false).classes().stream().filter(x->x.id().equals(cl)).findFirst().orElseThrow().seats());
+  db.update("UPDATE storefront_orders SET reservation_expires_at=CURRENT_TIMESTAMP-interval '1 day' WHERE order_id=?",later.id());
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id IN (SELECT order_id FROM storefront_orders WHERE payment_deferred AND status='PENDING' AND reservation_expires_at<=CURRENT_TIMESTAMP) AND NOT payment_deferred",Integer.class));
+  var upfront=store.checkout(b(),checkout("upfront"));
+  assertThrows(ApiException.class,()->store.confirm(actor(admin,"ADMIN"),later.id(),new Confirm(LocalDate.now().plusDays(7),"Review deferred",false)));
+  store.cancel(b(),upfront.id());
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),later.id(),new Confirm(LocalDate.now().plusDays(7),"Review deferred",false)).status());
+ }
+ @Test void existingStudentTargetsAreNeverSilentlyRaised(){
+  String student="target-"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",student,student,"Existing student",a);
+  db.update("INSERT INTO student_targets(student_target_id,student_id,course_id,target_type,target_value) VALUES (?,?,?,?,?)","target-"+UUID.randomUUID(),student,course,"LR_TOTAL",650);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),cl,"LR_TOTAL",900);
+  assertThrows(ApiException.class,()->store.checkout(a(),checkout("no-auto-target-upgrade")));
+  assertEquals(650,db.queryForObject("SELECT target_value FROM student_targets WHERE student_id=? AND course_id=? AND target_type='LR_TOTAL'",BigDecimal.class,student,course).intValue());
+ }
  @Test void catalogReadsCurrentDatabaseAndRespectsPublication(){
   assertTrue(store.catalog(false).courses().stream().anyMatch(c->c.id().equals(course)&&c.price().compareTo(new BigDecimal("1234567"))==0));
   db.update("UPDATE courses SET name='Updated in database',price=777 WHERE course_id=?",course);
