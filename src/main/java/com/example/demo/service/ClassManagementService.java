@@ -340,7 +340,8 @@ public class ClassManagementService {
                         "Class target requirements are locked once the class is running");
             }
         } else {
-            ensureRosterStillEligible(classItem, request.courseId(), request.targetRequirements());
+            // Class targets describe outcomes; existing members are not gated
+            // on the target values stored in their personal profiles.
             replaceRequirements(classId, request.targetRequirements());
         }
 
@@ -1147,14 +1148,7 @@ public class ClassManagementService {
                         StudentTarget::getTargetValue,
                         (left, right) -> right));
 
-        for (Map.Entry<String, BigDecimal> requirement : required.entrySet()) {
-            BigDecimal value = targets.get(requirement.getKey());
-            if (value == null) {
-                reasons.add("Missing target " + requirement.getKey());
-            } else if (value.compareTo(requirement.getValue()) < 0) {
-                reasons.add(requirement.getKey() + " target is below class requirement");
-            }
-        }
+        // Personal target values do not determine class admission eligibility.
         if (reasons.isEmpty()) {
             String collision = studentScheduleGuard.enrollmentConflict(
                     student.getStudentId(), classItem.getClassId());
@@ -1165,7 +1159,7 @@ public class ClassManagementService {
                 reasons.isEmpty(),
                 reasons.isEmpty()
                         ? null
-                        : "TARGET_OR_STATUS_MISMATCH",
+                        : "STATUS_OR_SCHEDULE_MISMATCH",
                 reasons,
                 required,
                 targets,
@@ -1379,50 +1373,6 @@ public class ClassManagementService {
                         .build())
                 .toList();
         targetRequirementRepository.saveAll(entities);
-    }
-
-    private void ensureRosterStillEligible(
-            AcademicClass currentClass,
-            String proposedCourseId,
-            List<TargetRequirementInput> proposedRequirements
-    ) {
-        List<ClassStudent> memberships =
-                classStudentRepository.findByClassIdAndStatusIgnoreCase(currentClass.getClassId(), "ACTIVE");
-        if (memberships.isEmpty()) return;
-
-        Map<String, BigDecimal> required = proposedRequirements.stream()
-                .collect(Collectors.toMap(
-                        item -> item.targetType().trim().toUpperCase(),
-                        TargetRequirementInput::requiredTarget,
-                        (left, right) -> right));
-
-        for (ClassStudent membership : memberships) {
-            Student student = studentRepository.findById(membership.getStudentId()).orElse(null);
-            if (student == null || !"Active".equalsIgnoreCase(student.getStatus())) {
-                throw new ApiException(HttpStatus.CONFLICT,
-                        "New class configuration would make an active roster member ineligible");
-            }
-
-            Map<String, BigDecimal> targets = studentTargetRepository
-                    .findByStudentIdAndCourseId(
-                        student.getStudentId(),
-                        CourseProgram.canonicalCourseId(
-                                proposedCourseId
-                        )
-                        )
-                    .stream().collect(Collectors.toMap(
-                            StudentTarget::getTargetType,
-                            StudentTarget::getTargetValue,
-                            (left, right) -> right));
-
-            for (Map.Entry<String, BigDecimal> requirement : required.entrySet()) {
-                BigDecimal actual = targets.get(requirement.getKey());
-                if (actual == null || actual.compareTo(requirement.getValue()) < 0) {
-                    throw new ApiException(HttpStatus.CONFLICT,
-                            "New class target would make " + student.getFullName() + " ineligible");
-                }
-            }
-        }
     }
 
     private void ensureClassHistoryInsideDateRange(

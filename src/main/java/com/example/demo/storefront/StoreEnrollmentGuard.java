@@ -84,38 +84,10 @@ public final class StoreEnrollmentGuard {
                 if(student!=null && db.queryForObject("SELECT count(*) FROM class_students WHERE student_id=? AND class_id=? AND status='ACTIVE'",Integer.class,student,id)>0)
                     throw conflict("Bạn đã ghi danh vào lớp này. Liên hệ trung tâm để xử lý đơn.");
             }
-            Map<String,BigDecimal> supplied=readTargets(db,targets,course);
-            supplied.forEach((type,v)->score(course,type,v));
-            // A linked student's own targets are authoritative. The class minimum
-            // captured in the order is not consent to silently upgrade personal targets.
-            Map<String,BigDecimal> effective=student==null?new HashMap<>(supplied):new HashMap<>();
-            if (student != null) {
-                String canonicalCourse =
-                        CourseProgram.canonicalCourseId(course);
-
-                db.query(
-                    """
-                    SELECT target_type, target_value
-                    FROM student_targets
-                    WHERE student_id = ?
-                    AND course_id = ?
-                    """,
-                    rs -> {
-                        effective.merge(
-                            rs.getString(1),
-                            rs.getBigDecimal(2),
-                            BigDecimal::max
-                        );
-                    },
-                    student,
-                    canonicalCourse
-                );
-            }
-            requirements(db,id).forEach((type,min)->{
-                BigDecimal v=effective.get(type);
-                if(v==null || v.compareTo(min)<0)throw conflict("Thiếu mục tiêu hoặc mục tiêu thấp hơn yêu cầu lớp: "+type+" (tối thiểu "+min+"). Yêu cầu lớp đã thay đổi; liên hệ trung tâm.");
-                score(course,type,v);
-            });
+            // The selected class target is a learning outcome, never an entrance score.
+            // Validate order snapshot format without gating on saved student_targets.
+            Map<String,BigDecimal> selectedTargets=readTargets(db,targets,course);
+            selectedTargets.forEach((type,v)->score(course,type,v));
             if(student!=null && db.queryForObject("SELECT count(*) FROM class_sessions p JOIN class_sessions q ON p.date=q.date AND p.start_time<q.end_time AND p.end_time>q.start_time AND q.class_id<>p.class_id JOIN class_students m ON m.class_id=q.class_id JOIN classes c ON c.class_id=q.class_id WHERE p.class_id=? AND p.status='PLANNED' AND q.status='PLANNED' AND m.student_id=? AND m.status='ACTIVE' AND c.status IN ('DRAFT','READY','RUNNING')",Integer.class,id,student)>0)
                 throw conflict("Lịch học trùng với lớp đang ghi danh.");
         }
@@ -151,52 +123,8 @@ public final class StoreEnrollmentGuard {
         }
         db.update("INSERT INTO audit_logs(audit_log_id,username,action,entity_type,entity_id,description) SELECT ?,?,'REACTIVATE_STUDENT','STUDENT',student_id,'Reactivated during store enrollment from '||status FROM students WHERE student_id=? AND status IN ('Graduated','On Leave')","audit-"+UUID.randomUUID(),username,student);
         db.update("UPDATE students SET status='Active' WHERE student_id=? AND status IN ('Graduated','On Leave')",student);
-        String targets = orderTargets(db, orderId);
-
-        List<String> orderCourses = db.queryForList(
-            """
-            SELECT DISTINCT course_id
-            FROM storefront_order_items
-            WHERE order_id = ?
-            """,
-            String.class,
-            orderId
-        );
-
-        for (String course : orderCourses) {
-            String canonicalCourse =
-                    CourseProgram.canonicalCourseId(course);
-
-            Map<String, BigDecimal> courseTargets =
-                    readTargets(db, targets, course);
-
-            for (var entry : courseTargets.entrySet()) {
-                db.update(
-                    """
-                    INSERT INTO student_targets (
-                        student_target_id,
-                        student_id,
-                        course_id,
-                        target_type,
-                        target_value
-                    )
-                    VALUES (?, ?, ?, ?, ?)
-
-                    ON CONFLICT (
-                        student_id,
-                        course_id,
-                        target_type
-                    )
-                    DO NOTHING
-                    """,
-                    "target-" + UUID.randomUUID(),
-                    student,
-                    canonicalCourse,
-                    entry.getKey(),
-                    entry.getValue()
-                );
-            }
-        }
+        // Selected learning outcomes live on the class and order. Personal
+        // targets are independent; enrollment must never create or overwrite them.
         return student;
     }
     /** Structured data for the website and Admin; keep legacy acknowledgement text for validation. */

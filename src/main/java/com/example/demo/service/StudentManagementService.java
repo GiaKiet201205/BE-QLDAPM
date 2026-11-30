@@ -232,7 +232,7 @@ public class StudentManagementService {
         validateStudentRequest(request, studentId);
 
         Map<String, Map<String, BigDecimal>> targets = normalizedTargets(request.targets());
-        ensureActiveClassCompatibility(student, targets);
+        // A personal target can be changed without affecting class membership.
 
         student.setStudentCode(request.studentCode().trim());
         student.setFullName(request.fullName().trim());
@@ -344,45 +344,6 @@ public class StudentManagementService {
         audit(actor.username(), "CHANGE_STUDENT_STATUS", studentId,
                 "Changed student status from " + previous + " to " + nextStatus);
         return new StatusChangeResponse(getStudent(studentId, authentication), deactivatedClassIds);
-    }
-
-    private void ensureActiveClassCompatibility(
-            Student student,
-            Map<String, Map<String, BigDecimal>> proposedTargets
-    ) {
-        List<ClassStudent> activeMemberships =
-                classStudentRepository.findByStudentIdAndStatusIgnoreCase(student.getStudentId(), "ACTIVE");
-
-        for (ClassStudent membership : activeMemberships) {
-            AcademicClass classItem = classRepository.findById(membership.getClassId()).orElse(null);
-            if (classItem == null || !ASSIGNABLE_CLASS_STATUSES.contains(classItem.getStatus())) {
-                continue;
-            }
-
-            Map<String, BigDecimal> required = classTargetRequirementRepository
-                    .findByClassIdOrderByTargetTypeAsc(classItem.getClassId())
-                    .stream()
-                    .collect(Collectors.toMap(
-                            ClassTargetRequirement::getTargetType,
-                            ClassTargetRequirement::getRequiredTarget));
-
-            Map<String, BigDecimal> courseTargets =
-                    proposedTargets.getOrDefault(
-                        CourseProgram.canonicalCourseId(
-                            classItem.getCourseId()
-                        ),
-                        Map.of()
-);
-
-            for (Map.Entry<String, BigDecimal> requirement : required.entrySet()) {
-                BigDecimal actual = courseTargets.get(requirement.getKey());
-                if (actual == null || actual.compareTo(requirement.getValue()) < 0) {
-                    throw new ApiException(HttpStatus.CONFLICT,
-                            "Target changes would make this student ineligible for active class "
-                                    + classItem.getClassCode());
-                }
-            }
-        }
     }
 
     private void validateStudentRequest(StudentUpsertRequest request, String currentStudentId) {
