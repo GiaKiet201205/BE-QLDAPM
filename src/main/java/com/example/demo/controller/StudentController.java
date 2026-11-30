@@ -58,6 +58,13 @@ public class StudentController {
         return studentManagementService.changeStatus(studentId, request, authentication);
     }
 
+    public record LinkAccountRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=50) String username) {}
+
+    @PatchMapping("/{studentId}/account")
+    public StudentDetailResponse linkAccount(@PathVariable String studentId,@Valid @RequestBody LinkAccountRequest request,Authentication authentication) {
+        return studentManagementService.linkAccount(studentId,request.username(),authentication);
+    }
+
     @DeleteMapping("/{studentId}")
     public ResponseEntity<Void> delete(
             @PathVariable String studentId,

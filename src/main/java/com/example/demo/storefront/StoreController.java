@@ -3,6 +3,20 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+
+import com.example.demo.storefront.StoreDtos.CartMerge;
+import com.example.demo.storefront.StoreDtos.CartRow;
+import com.example.demo.storefront.StoreDtos.Catalog;
+import com.example.demo.storefront.StoreDtos.Checkout;
+import com.example.demo.storefront.StoreDtos.Confirm;
+import com.example.demo.storefront.StoreDtos.Consultation;
+import com.example.demo.storefront.StoreDtos.CourseEdit;
+import com.example.demo.storefront.StoreDtos.Enrollment;
+import com.example.demo.storefront.StoreDtos.ManualReceipt;
+import com.example.demo.storefront.StoreDtos.OpeningEdit;
+import com.example.demo.storefront.StoreDtos.Order;
+import com.example.demo.storefront.StoreDtos.Profile;
+
 import java.util.*;
 import static com.example.demo.storefront.StoreDtos.*;
 
@@ -11,6 +25,16 @@ import static com.example.demo.storefront.StoreDtos.*;
 @RequiredArgsConstructor
 public class StoreController {
  private final StoreService store;
+ @PostMapping("/me/enrollment-warnings")
+    public List<String> enrollmentWarnings(
+        Authentication actor,
+        @Valid @RequestBody CartMerge body
+    ) {
+        return store.enrollmentWarnings(
+            actor,
+            body.items()
+        );
+    }
  @GetMapping("/catalog") public Catalog catalog(){return store.catalog(false);}
  @PostMapping("/consultations") public Map<String,String> consultation(@Valid @RequestBody Consultation body){return Map.of("id",store.consultation(body));}
  @PutMapping("/me/profile") public Object profile(Authentication actor,@Valid @RequestBody Profile body){return store.profile(actor,body);}
@@ -25,8 +49,22 @@ public class StoreController {
  @PostMapping("/admin/courses") public Object createCourse(@Valid @RequestBody CourseEdit body){return Map.of("id",store.createCourse(body));}
  @PutMapping("/admin/courses/{courseId}") public void editCourse(@PathVariable String courseId,@Valid @RequestBody CourseEdit body){store.editCourse(courseId,body);}
  @PutMapping("/admin/classes/{classId}") public void editOpening(@PathVariable String classId,@Valid @RequestBody OpeningEdit body){store.editOpening(classId,body);}
+ @GetMapping("/admin/users") public Object studentAccounts(Authentication actor){return store.studentAccounts(actor);}
+ public record UserStatus(@jakarta.validation.constraints.NotBlank String status){}
+ @PatchMapping("/admin/users/{username}/status") public void userStatus(Authentication actor,@PathVariable String username,@Valid @RequestBody UserStatus body){store.setStudentAccountStatus(actor,username,body.status());}
  @GetMapping("/admin/orders") public List<Order> adminOrders(){return store.adminOrders();}
- @PostMapping("/admin/orders/{orderId}/confirm") public Order confirm(Authentication actor,@PathVariable String orderId){return store.confirm(actor,orderId);}
+ @PostMapping("/admin/orders/{orderId}/confirm") public Order confirm(Authentication actor,@PathVariable String orderId,@Valid @RequestBody(required=false) Confirm body){return store.confirm(actor,orderId,body);}
+ @PostMapping("/admin/orders/{orderId}/receive") public Order receive(Authentication actor,@PathVariable String orderId,@Valid @RequestBody ManualReceipt body){return store.receiveManual(actor,orderId,body);}
  @PostMapping("/admin/orders/{orderId}/reject") public Order reject(@PathVariable String orderId){return store.reject(orderId);}
+ @GetMapping("/admin/orders/{orderId}/warnings")
+ public List<String> adminEnrollmentWarnings(
+     Authentication actor,
+     @PathVariable String orderId
+ ) {
+     return store.adminEnrollmentWarnings(
+         actor,
+         orderId
+     );
+ }
  @GetMapping("/admin/consultations") public Object consultations(){return store.consultations();}
 }

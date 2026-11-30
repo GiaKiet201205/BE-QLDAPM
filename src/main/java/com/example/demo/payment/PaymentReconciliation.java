@@ -10,6 +10,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 @RequiredArgsConstructor
 public class PaymentReconciliation {
     private final PaymentService payments;
+    private final PaymentLedger ledger;
+
+    @Scheduled(initialDelay=60000,fixedDelay=60000)
+    public void expireRegistrations(){for(String id:ledger.expiredRegistrations())ledger.expireRegistration(id);}
 
     // Đối chiếu cả khi người dùng đóng trình duyệt hoặc localhost không nhận được callback.
     @Scheduled(initialDelay = 60000, fixedDelay = 60000)
