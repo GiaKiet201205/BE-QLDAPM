@@ -33,7 +33,14 @@ public final class ClassDtos {
 
     public record ChangeStatusRequest(@NotBlank String status) {}
 
-    public record AddStudentsRequest(@NotNull List<String> studentIds) {}
+    public record AddStudentsRequest(
+        @NotNull List<String> studentIds,
+        List<String> acknowledgedWarnings
+        ) {
+        public AddStudentsRequest(List<String> studentIds) {
+                this(studentIds, List.of());
+        }
+    }
 
     public record AssignmentUpsertRequest(
             @NotBlank @Size(max = 150) String title,
@@ -193,12 +200,30 @@ public final class ClassDtos {
     ) {}
 
     public record EligibilityResponse(
-            boolean eligible,
-            String code,
-            List<String> reasons,
-            Map<String, BigDecimal> requiredTargets,
-            Map<String, BigDecimal> studentTargets
-    ) {}
+        boolean eligible,
+        String code,
+        List<String> reasons,
+        Map<String, BigDecimal> requiredTargets,
+        Map<String, BigDecimal> studentTargets,
+        List<String> warnings
+        ) {
+        public EligibilityResponse(
+                boolean eligible,
+                String code,
+                List<String> reasons,
+                Map<String, BigDecimal> requiredTargets,
+                Map<String, BigDecimal> studentTargets
+        ) {
+                this(
+                eligible,
+                code,
+                reasons,
+                requiredTargets,
+                studentTargets,
+                List.of()
+                );
+        }
+    }
 
     public record StudentCandidateResponse(
             StudentSummary student,

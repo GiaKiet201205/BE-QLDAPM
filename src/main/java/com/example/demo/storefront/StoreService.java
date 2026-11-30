@@ -6,6 +6,20 @@ import com.example.demo.service.AuthService;
 import com.example.demo.service.ClassManagementService;
 import com.example.demo.dto.ClassDtos.AddStudentsRequest;
 import com.example.demo.social.SocialCrypto;
+import com.example.demo.storefront.StoreDtos.CartRow;
+import com.example.demo.storefront.StoreDtos.Catalog;
+import com.example.demo.storefront.StoreDtos.Checkout;
+import com.example.demo.storefront.StoreDtos.Confirm;
+import com.example.demo.storefront.StoreDtos.Consultation;
+import com.example.demo.storefront.StoreDtos.Course;
+import com.example.demo.storefront.StoreDtos.CourseEdit;
+import com.example.demo.storefront.StoreDtos.Enrollment;
+import com.example.demo.storefront.StoreDtos.ManualReceipt;
+import com.example.demo.storefront.StoreDtos.Opening;
+import com.example.demo.storefront.StoreDtos.OpeningEdit;
+import com.example.demo.storefront.StoreDtos.Order;
+import com.example.demo.storefront.StoreDtos.OrderItem;
+import com.example.demo.storefront.StoreDtos.Profile;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -44,7 +58,16 @@ public class StoreService {
   return slots.isEmpty()?Objects.toString(fallback,"Lịch chi tiết đang cập nhật"):String.join("; ",slots);
  }
  private List<Opening> openings(boolean management) {
-  return db.query("SELECT c.*, GREATEST(0,c.capacity-("+OCCUPIED+")) AS seats FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE "+(management?"true":"co.status='ACTIVE' AND co.published AND c.storefront_open AND c.status='READY' AND c.start_date>=?")+" ORDER BY c.start_date,c.class_id",
+  return db.query("SELECT c.*, GREATEST(0,c.capacity-("+OCCUPIED+")) AS seats FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE "+(management?"true":"co.status='ACTIVE' AND co.published "
+  + "AND c.storefront_open "
+  + "AND c.status='READY' "
+  + "AND c.start_date>=? "
+  + "AND co.price IS NOT NULL "
+  + "AND NULLIF(c.location,'') IS NOT NULL "
+  + "AND (NULLIF(BTRIM(c.schedule_label),'') IS NOT NULL "
+  + "OR EXISTS(SELECT 1 FROM class_sessions cs "
+  + "WHERE cs.class_id=c.class_id "
+  + "AND cs.status='PLANNED'))")+" ORDER BY c.start_date,c.class_id",
    (r,n)->new Opening(r.getString("class_id"),r.getString("class_code"),r.getString("course_id"),r.getDate("start_date").toLocalDate().toString(),scheduleLabel(r.getString("class_id"),r.getString("schedule_label")),Objects.toString(r.getString("location"),"Liên hệ trung tâm"),r.getString("delivery_mode"),r.getInt("seats"),r.getInt("capacity"),r.getBoolean("storefront_open"),StoreEnrollmentGuard.requirements(db,r.getString("class_id"))),management?new Object[]{}:new Object[]{LocalDate.now(ZONE)});
  }
  @Transactional(readOnly=true)
@@ -65,12 +88,54 @@ public class StoreService {
  public List<CartRow> cart(Authentication actor){return readCart(customer(actor));}
  private List<CartRow> readCart(String username){return db.query("SELECT course_id,class_id FROM storefront_cart_items WHERE username=? ORDER BY course_id",(r,n)->new CartRow(r.getString(1),r.getString(2)),username);}
  private void validateSelection(CartRow row){
-  if(db.queryForObject("SELECT count(*) FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE c.class_id=? AND c.course_id=? AND c.storefront_open AND c.status='READY' AND c.start_date>=? AND co.status='ACTIVE' AND co.published AND co.price IS NOT NULL AND NULLIF(c.schedule_label,'') IS NOT NULL AND NULLIF(c.location,'') IS NOT NULL",Integer.class,row.classId(),row.courseId(),LocalDate.now(ZONE))!=1)throw bad("Lớp không còn mở đăng ký hoặc chưa đủ thông tin. Vui lòng chọn lại lịch học.");
+  if(db.queryForObject("SELECT count(*) FROM classes c JOIN courses co ON co.course_id=c.course_id WHERE c.class_id=? AND c.course_id=? AND c.storefront_open AND c.status='READY' AND c.start_date>=? AND co.status='ACTIVE' AND co.published AND co.price IS NOT NULL AND (NULLIF(BTRIM(c.schedule_label),'') IS NOT NULL OR EXISTS(SELECT 1 FROM class_sessions cs WHERE cs.class_id=c.class_id AND cs.status='PLANNED')) AND NULLIF(c.location,'') IS NOT NULL",Integer.class,row.classId(),row.courseId(),LocalDate.now(ZONE))!=1)throw bad("Lớp không còn mở đăng ký hoặc chưa đủ thông tin. Vui lòng chọn lại lịch học.");
  }
  @Transactional
  public List<CartRow> mergeCart(Authentication actor,List<CartRow> rows){String username=customer(actor);userLock(username);for(var row:rows){validateSelection(row);db.update("INSERT INTO storefront_cart_items(username,course_id,class_id) VALUES (?,?,?) ON CONFLICT(username,course_id) DO UPDATE SET class_id=excluded.class_id",username,row.courseId(),row.classId());}return readCart(username);}
  @Transactional
  public List<CartRow> removeCart(Authentication actor,String courseId){String username=customer(actor);userLock(username);db.update("DELETE FROM storefront_cart_items WHERE username=? AND course_id=?",username,courseId);return readCart(username);}
+ private List<String> sameProgramWarnings(
+          String username,
+          List<CartRow> rows
+  ) {
+      String studentId = db.queryForList(
+          """
+          SELECT student_id
+          FROM students
+          WHERE username = ?
+          """,
+          String.class,
+          username
+      ).stream().findFirst().orElse(null);
+
+      Set<String> warnings = new TreeSet<>();
+
+      for (CartRow row : rows) {
+          warnings.addAll(
+              StoreEnrollmentGuard.sameProgramWarnings(
+                  db,
+                  studentId,
+                  row.classId()
+              )
+          );
+      }
+
+      return new ArrayList<>(warnings);
+  }
+
+  @Transactional(readOnly = true)
+  public List<String> enrollmentWarnings(
+          Authentication actor,
+          List<CartRow> rows
+  ) {
+      String username = customer(actor);
+
+      for (CartRow row : rows) {
+          validateSelection(row);
+      }
+
+      return sameProgramWarnings(username, rows);
+  }
  @Transactional
  public Order checkout(Authentication actor,Checkout body){
   String username=customer(actor);userLock(username);
@@ -92,6 +157,22 @@ public class StoreService {
    if(db.queryForObject("SELECT count(*) FROM storefront_order_items i JOIN storefront_orders o ON o.order_id=i.order_id WHERE o.username=? AND i.class_id=? AND o.status<>'CANCELLED'",Integer.class,username,row.classId())>0)throw bad("Bạn đã có đơn đăng ký cho lớp này. Hãy kiểm tra trong hồ sơ.");
    if(db.queryForObject("SELECT count(*) FROM class_students cs JOIN students s ON s.student_id=cs.student_id WHERE s.username=? AND cs.class_id=? AND cs.status='ACTIVE'",Integer.class,username,row.classId())>0)throw bad("Bạn đã ghi danh vào lớp này.");
   }
+  List<String> warnings =
+        sameProgramWarnings(username, rows);
+
+  if (
+      !warnings.isEmpty()
+      && (
+          body.acknowledgedWarnings() == null
+          || !body.acknowledgedWarnings()
+                  .containsAll(warnings)
+      )
+  ) {
+      throw bad(
+          "Bạn đang học lớp thuộc cùng chương trình. "
+          + "Vui lòng xác nhận cảnh báo trước khi đăng ký."
+      );
+  }
   saveProfile(username,body.profile());
   String targetJson=encode(StoreEnrollmentGuard.snapshot(db,rows));
   StoreEnrollmentGuard.validate(db,username,rows.stream().map(CartRow::classId).toList(),targetJson,true);
@@ -104,7 +185,53 @@ public class StoreService {
  private static Instant instant(ResultSet r,String column)throws SQLException {var value=r.getTimestamp(column);return value==null?null:value.toInstant();}
  private Order order(String orderId){return db.queryForObject("SELECT o.*,COALESCE(u.display_name,u.username) AS full_name,COALESCE(u.contact_email,u.email) AS email,u.phone FROM storefront_orders o JOIN users u ON u.username=o.username WHERE o.order_id=?",(r,n)->new Order(r.getString("order_id"),r.getString("username"),r.getString("full_name"),r.getString("email"),r.getString("phone"),r.getString("status"),r.getBigDecimal("amount"),r.getTimestamp("created_at").toInstant(),db.query("SELECT i.*,o.status,o.created_at FROM storefront_order_items i JOIN storefront_orders o ON o.order_id=i.order_id WHERE i.order_id=? ORDER BY i.class_id",(s,k)->new OrderItem(s.getString("order_id")+":"+s.getString("class_id"),s.getString("order_id"),s.getString("course_id"),s.getString("class_id"),s.getString("course_title"),s.getString("class_code"),s.getBigDecimal("amount"),s.getString("status"),s.getTimestamp("created_at").toInstant()),orderId),r.getString("payment_status"),r.getTimestamp("paid_at")==null?null:r.getTimestamp("paid_at").toInstant(),r.getString("fulfillment_error"),r.getObject("payment_due_date",LocalDate.class),r.getString("confirmation_note"),r.getString("confirmed_by"),instant(r,"confirmed_at"),r.getString("payment_method"),r.getString("receipt_reference"),instant(r,"reservation_expires_at"),StoreEnrollmentGuard.onLeave(db,r.getString("username"))&&"PENDING".equals(r.getString("status"))),orderId);}
  @Transactional(readOnly=true)
- public List<Enrollment> enrollments(Authentication actor){String username=customer(actor);return db.query("SELECT cs.class_student_id,cs.status,cs.joined_at,c.class_id,c.course_id,c.class_code,c.status AS class_status,co.name FROM class_students cs JOIN students s ON s.student_id=cs.student_id JOIN classes c ON c.class_id=cs.class_id JOIN courses co ON co.course_id=c.course_id WHERE s.username=? ORDER BY cs.joined_at DESC",(r,n)->new Enrollment(r.getString("class_student_id"),r.getString("course_id"),r.getString("class_id"),r.getString("name"),r.getString("class_code"),r.getString("class_status"),r.getString("status"),r.getTimestamp("joined_at").toInstant()),username);}
+ public List<Enrollment> enrollments(
+        Authentication actor
+) {
+    String username = customer(actor);
+
+    return db.query(
+        """
+        SELECT
+            cs.class_student_id,
+            cs.status,
+            cs.joined_at,
+            cs.inactive_reason,
+            c.class_id,
+            c.course_id,
+            c.class_code,
+            c.status AS class_status,
+            co.name
+
+        FROM class_students cs
+
+        JOIN students s
+          ON s.student_id = cs.student_id
+
+        JOIN classes c
+          ON c.class_id = cs.class_id
+
+        JOIN courses co
+          ON co.course_id = c.course_id
+
+        WHERE s.username = ?
+
+        ORDER BY cs.joined_at DESC
+        """,
+        (r, n) -> new Enrollment(
+            r.getString("class_student_id"),
+            r.getString("course_id"),
+            r.getString("class_id"),
+            r.getString("name"),
+            r.getString("class_code"),
+            r.getString("class_status"),
+            r.getString("status"),
+            r.getTimestamp("joined_at").toInstant(),
+            r.getString("inactive_reason")
+        ),
+        username
+    );
+}
  @Transactional(readOnly=true)
  public List<Order> orders(Authentication actor){String username=customer(actor);return db.queryForList("SELECT order_id FROM storefront_orders WHERE username=? ORDER BY created_at DESC",String.class,username).stream().map(this::order).toList();}
  @Transactional(readOnly=true)
@@ -140,6 +267,35 @@ public class StoreService {
   Order order=order(orderId);userLock(order.username());
   db.queryForObject("SELECT order_id FROM storefront_orders WHERE order_id=? FOR UPDATE",String.class,orderId);
   order=order(orderId);if("CONFIRMED".equals(order.status()))return order;if(!"PENDING".equals(order.status()))throw bad("Đơn đã hủy.");
+  List<CartRow> warningRows = order.items()
+      .stream()
+      .map(item ->
+          new CartRow(
+              item.courseId(),
+              item.classId()
+          )
+      )
+      .toList();
+
+  List<String> warnings = sameProgramWarnings(
+      order.username(),
+      warningRows
+  );
+
+  if (
+      !warnings.isEmpty()
+      && (
+          body == null
+          || body.acknowledgedWarnings() == null
+          || !body.acknowledgedWarnings()
+              .containsAll(warnings)
+      )
+  ) {
+      throw bad(
+          "Học viên đang học lớp cùng chương trình. "
+          + "Vui lòng xác nhận cảnh báo."
+      );
+  }
   if("PAID".equals(order.paymentStatus())&&!StoreEnrollmentGuard.onLeave(db,order.username())) {
    classes.confirmStoreOrder(orderId,actor,false);return order(orderId);
   }
@@ -198,4 +354,28 @@ public class StoreService {
  public String consultation(Consultation body){if((body.email()==null||body.email().isBlank())&&(body.phone()==null||body.phone().isBlank()))throw bad("Vui lòng cung cấp email hoặc số điện thoại.");String id=id("ask-");db.update("INSERT INTO storefront_consultations(consultation_id,full_name,phone,email,category,message) VALUES (?,?,?,?,?,?)",id,body.fullName(),body.phone(),body.email(),body.category(),body.message());return id;}
  @Transactional(readOnly=true)
  public List<Map<String,Object>> consultations(){return db.queryForList("SELECT consultation_id AS id,full_name AS \"fullName\",phone,email,category,message,status,created_at AS \"createdAt\" FROM storefront_consultations ORDER BY created_at DESC LIMIT 200");}
+ @Transactional(readOnly = true)
+  public List<String> adminEnrollmentWarnings(
+          Authentication actor,
+          String orderId
+  ) {
+      requireAdmin(actor);
+
+      Order existing = order(orderId);
+
+      List<CartRow> rows = existing.items()
+          .stream()
+          .map(item ->
+              new CartRow(
+                  item.courseId(),
+                  item.classId()
+              )
+          )
+          .toList();
+
+      return sameProgramWarnings(
+          existing.username(),
+          rows
+      );
+  }
 }

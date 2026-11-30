@@ -17,14 +17,91 @@ public class StoreDtos {
  public record Profile(@NotBlank @Size(max=100) String fullName,
   @NotBlank @Email @Size(max=100) String email,
   @Pattern(regexp="^$|^\\+?[0-9]{9,15}$") @Size(max=15) String phone) {}
- public record Checkout(@NotBlank @Size(max=80) String requestKey,
-  @NotEmpty @Size(max=20) List<@Valid CartRow> items,
-  @NotNull @Valid Profile profile) {}
- public record Enrollment(String id,String courseId,String classId,String title,String classCode,String classStatus,String status,Instant joinedAt) {}
+ public record Checkout(
+      @NotBlank @Size(max=80)
+      String requestKey,
+
+      @NotEmpty @Size(max=20)
+      List<@Valid CartRow> items,
+
+      @NotNull @Valid
+      Profile profile,
+
+      List<String> acknowledgedWarnings
+  ) {
+      public Checkout(
+          String requestKey,
+          List<CartRow> items,
+          Profile profile
+      ) {
+          this(
+              requestKey,
+              items,
+              profile,
+              List.of()
+          );
+      }
+  }
+ public record Enrollment(
+    String id,
+    String courseId,
+    String classId,
+    String title,
+    String classCode,
+    String classStatus,
+    String status,
+    Instant joinedAt,
+    String inactiveReason
+) {
+    public Enrollment(
+        String id,
+        String courseId,
+        String classId,
+        String title,
+        String classCode,
+        String classStatus,
+        String status,
+        Instant joinedAt
+    ) {
+        this(
+            id,
+            courseId,
+            classId,
+            title,
+            classCode,
+            classStatus,
+            status,
+            joinedAt,
+            null
+        );
+    }
+}
  public record OrderItem(String id,String orderId,String courseId,String classId,String title,String classCode,
   BigDecimal amount,String status,Instant purchasedAt) {}
  public record Order(String id,String username,String fullName,String email,String phone,String status,BigDecimal amount,Instant createdAt,List<OrderItem> items,String paymentStatus,Instant paidAt,String fulfillmentError,java.time.LocalDate paymentDueDate,String confirmationNote,String confirmedBy,Instant confirmedAt,String paymentMethod,String receiptReference,Instant reservationExpiresAt,boolean reviewRequired) {}
- public record Confirm(@NotNull java.time.LocalDate paymentDueDate,@NotBlank @Size(max=500) String note,boolean reactivate) {}
+ public record Confirm(
+    @NotNull java.time.LocalDate paymentDueDate,
+
+    @NotBlank @Size(max=500)
+    String note,
+
+    boolean reactivate,
+
+    List<String> acknowledgedWarnings
+) {
+    public Confirm(
+        java.time.LocalDate paymentDueDate,
+        String note,
+        boolean reactivate
+    ) {
+        this(
+            paymentDueDate,
+            note,
+            reactivate,
+            List.of()
+        );
+    }
+}
  public record ManualReceipt(@NotBlank @Pattern(regexp="CASH|BANK_TRANSFER") String method,@NotBlank @Size(max=100) String reference,@NotNull BigDecimal amount) {}
  public record CourseEdit(@NotBlank @Size(max=150) String title,@NotBlank @Size(max=40) String category,
   @Size(max=30) String level,@Min(0) @Max(260) Integer weeks,@Min(0) @Max(2000) int lessons,

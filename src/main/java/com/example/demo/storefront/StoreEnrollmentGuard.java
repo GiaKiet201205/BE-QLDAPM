@@ -1,5 +1,6 @@
 package com.example.demo.storefront;
 
+import com.example.demo.service.CourseProgram;
 import com.example.demo.exception.ApiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -45,7 +46,9 @@ public final class StoreEnrollmentGuard {
     private static void score(String course,String type,BigDecimal v) {
         if(v==null || v.signum()<0 || v.compareTo(new BigDecimal("999999.99"))>0 || v.stripTrailingZeros().scale()>2 || type.length()>40 || type.isBlank())
             throw conflict("Mục tiêu học tập không hợp lệ: "+type);
-        String[] range=switch(course+":"+type) {
+        String[] range=switch(
+            CourseProgram.canonicalCourseId(course) + ":" + type
+        ) {
             case "course-ielts:OVERALL_BAND" -> new String[]{"0","9","0.5"};
             case "course-toeic:LR_TOTAL" -> new String[]{"10","990","5"};
             case "course-toeic:SW_TOTAL" -> new String[]{"0","400","10"};
@@ -82,7 +85,28 @@ public final class StoreEnrollmentGuard {
             Map<String,BigDecimal> supplied=readTargets(db,targets,course);
             supplied.forEach((type,v)->score(course,type,v));
             Map<String,BigDecimal> effective=new HashMap<>(supplied);
-            if(student!=null)db.query("SELECT target_type,target_value FROM student_targets WHERE student_id=? AND course_id=?",rs->{effective.merge(rs.getString(1),rs.getBigDecimal(2),BigDecimal::max);},student,course);
+            if (student != null) {
+                String canonicalCourse =
+                        CourseProgram.canonicalCourseId(course);
+
+                db.query(
+                    """
+                    SELECT target_type, target_value
+                    FROM student_targets
+                    WHERE student_id = ?
+                    AND course_id = ?
+                    """,
+                    rs -> {
+                        effective.merge(
+                            rs.getString(1),
+                            rs.getBigDecimal(2),
+                            BigDecimal::max
+                        );
+                    },
+                    student,
+                    canonicalCourse
+                );
+            }
             requirements(db,id).forEach((type,min)->{
                 BigDecimal v=effective.get(type);
                 if(v==null || v.compareTo(min)<0)throw conflict("Thiếu mục tiêu hoặc mục tiêu thấp hơn yêu cầu lớp: "+type+" (tối thiểu "+min+"). Yêu cầu lớp đã thay đổi; liên hệ trung tâm.");
@@ -123,11 +147,135 @@ public final class StoreEnrollmentGuard {
         }
         db.update("INSERT INTO audit_logs(audit_log_id,username,action,entity_type,entity_id,description) SELECT ?,?,'REACTIVATE_STUDENT','STUDENT',student_id,'Reactivated during store enrollment from '||status FROM students WHERE student_id=? AND status IN ('Graduated','On Leave')","audit-"+UUID.randomUUID(),username,student);
         db.update("UPDATE students SET status='Active' WHERE student_id=? AND status IN ('Graduated','On Leave')",student);
-        String targets=orderTargets(db,orderId);
-        for(String course:db.queryForList("SELECT DISTINCT course_id FROM storefront_order_items WHERE order_id=?",String.class,orderId))
-            for(var entry:readTargets(db,targets,course).entrySet())
-                db.update("INSERT INTO student_targets(student_target_id,student_id,course_id,target_type,target_value) VALUES (?,?,?,?,?) ON CONFLICT(student_id,course_id,target_type) DO UPDATE SET target_value=GREATEST(student_targets.target_value,excluded.target_value)","target-"+UUID.randomUUID(),student,course,entry.getKey(),entry.getValue());
+        String targets = orderTargets(db, orderId);
+
+        List<String> orderCourses = db.queryForList(
+            """
+            SELECT DISTINCT course_id
+            FROM storefront_order_items
+            WHERE order_id = ?
+            """,
+            String.class,
+            orderId
+        );
+
+        for (String course : orderCourses) {
+            String canonicalCourse =
+                    CourseProgram.canonicalCourseId(course);
+
+            Map<String, BigDecimal> courseTargets =
+                    readTargets(db, targets, course);
+
+            for (var entry : courseTargets.entrySet()) {
+                db.update(
+                    """
+                    INSERT INTO student_targets (
+                        student_target_id,
+                        student_id,
+                        course_id,
+                        target_type,
+                        target_value
+                    )
+                    VALUES (?, ?, ?, ?, ?)
+
+                    ON CONFLICT (
+                        student_id,
+                        course_id,
+                        target_type
+                    )
+                    DO UPDATE SET
+                        target_value = GREATEST(
+                            student_targets.target_value,
+                            EXCLUDED.target_value
+                        )
+                    """,
+                    "target-" + UUID.randomUUID(),
+                    student,
+                    canonicalCourse,
+                    entry.getKey(),
+                    entry.getValue()
+                );
+            }
+        }
         return student;
+    }
+    public static List<String> sameProgramWarnings(
+            JdbcTemplate db,
+            String studentId,
+            String newClassId
+    ) {
+        if (studentId == null) {
+            return List.of();
+        }
+
+        var selected = db.queryForMap(
+            """
+            SELECT class_id, class_code, course_id
+            FROM classes
+            WHERE class_id = ?
+            """,
+            newClassId
+        );
+
+        String selectedCourseId =
+                (String) selected.get("course_id");
+
+        String selectedCode =
+                (String) selected.get("class_code");
+
+        List<Map<String, Object>> activeClasses = db.queryForList(
+            """
+            SELECT c.class_id, c.class_code, c.course_id
+            FROM class_students cs
+            JOIN classes c
+            ON c.class_id = cs.class_id
+            WHERE cs.student_id = ?
+            AND cs.status = 'ACTIVE'
+            AND c.status IN ('DRAFT', 'READY', 'RUNNING')
+            AND c.class_id <> ?
+            ORDER BY c.class_code, c.class_id
+            """,
+            studentId,
+            newClassId
+        );
+
+        List<String> warnings = new ArrayList<>();
+
+        for (Map<String, Object> current : activeClasses) {
+            String currentCourseId =
+                    (String) current.get("course_id");
+
+            if (
+                !CourseProgram.sameProgram(
+                    currentCourseId,
+                    selectedCourseId
+                )
+            ) {
+                continue;
+            }
+
+            String currentClassId =
+                    (String) current.get("class_id");
+
+            Map<String, BigDecimal> oldTargets =
+                    requirements(db, currentClassId);
+
+            Map<String, BigDecimal> newTargets =
+                    requirements(db, newClassId);
+
+            String message =
+                    "Bạn đang học lớp "
+                    + current.get("class_code")
+                    + " (Target: " + oldTargets + "). "
+                    + "Lớp đăng ký mới "
+                    + selectedCode
+                    + " (Target: " + newTargets + ") "
+                    + "thuộc cùng chương trình đào tạo.";
+
+            warnings.add(message);
+        }
+
+        return warnings;
     }
     public static void validateAmount(BigDecimal amount) {
         try {long value=amount.longValueExact();if(value<1000||value>9999999999L)throw conflict("Học phí nằm ngoài phạm vi thanh toán trực tuyến.");}

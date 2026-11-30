@@ -6,6 +6,8 @@ import com.example.demo.entity.*;
 import com.example.demo.exception.ApiException;
 import com.example.demo.repository.*;
 import lombok.RequiredArgsConstructor;
+import main.java.com.example.demo.service.CourseProgram;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
@@ -498,6 +500,24 @@ public class ClassManagementService {
                 continue;
             }
 
+            List<String> warnings = eligibility.warnings();
+
+                if (
+                !warnings.isEmpty()
+                && (
+                        request.acknowledgedWarnings() == null
+                        || !request.acknowledgedWarnings()
+                        .containsAll(warnings)
+                )
+                ) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "Học viên " + student.getFullName()
+                        + " đang học lớp cùng chương trình. "
+                        + "Cần xác nhận cảnh báo trước khi phân lớp."
+                );
+                }
+
             int remaining = jdbc.queryForObject(
                     "SELECT c.capacity - (SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE') " +
                     "- (SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id " +
@@ -505,6 +525,14 @@ public class ClassManagementService {
                     "(SELECT username FROM students WHERE student_id=?)) FROM classes c WHERE c.class_id=?",
                     Integer.class, studentId, classId);
             if (remaining <= 0) throw new ApiException(HttpStatus.CONFLICT, "Class capacity is full, including pending website registrations");
+            boolean restoringFromLeave =
+                existing.isPresent()
+                && "INACTIVE".equalsIgnoreCase(
+                        existing.get().getStatus()
+                )
+                && "STUDENT_ON_LEAVE".equals(
+                        existing.get().getInactiveReason()
+                );
             ClassStudent membership = existing.orElseGet(() -> ClassStudent.builder()
                     .classStudentId(newId("class-student"))
                     .classId(classId)
@@ -515,7 +543,18 @@ public class ClassManagementService {
             membership.setInactiveReason(null);
             membership.setInactivatedAt(null);
             classStudentRepository.saveAndFlush(membership);
-            affected.add(studentId);
+
+                if (restoringFromLeave) {
+                audit(
+                        actor.username(),
+                        "RESTORE_SUSPENDED_MEMBERSHIP",
+                        classId,
+                        "Restored suspended membership for student "
+                        + studentId
+                );
+                }
+
+                affected.add(studentId);
         }
 
         if (affected.isEmpty()) {
@@ -1098,7 +1137,12 @@ public class ClassManagementService {
                         ClassTargetRequirement::getTargetType,
                         ClassTargetRequirement::getRequiredTarget));
         Map<String, BigDecimal> targets = studentTargetRepository
-                .findByStudentIdAndCourseId(student.getStudentId(), classItem.getCourseId())
+                .findByStudentIdAndCourseId(
+                student.getStudentId(),
+                CourseProgram.canonicalCourseId(
+                        classItem.getCourseId()
+                )
+)
                 .stream().collect(Collectors.toMap(
                         StudentTarget::getTargetType,
                         StudentTarget::getTargetValue,
@@ -1120,10 +1164,17 @@ public class ClassManagementService {
 
         return new EligibilityResponse(
                 reasons.isEmpty(),
-                reasons.isEmpty() ? null : "TARGET_OR_STATUS_MISMATCH",
+                reasons.isEmpty()
+                        ? null
+                        : "TARGET_OR_STATUS_MISMATCH",
                 reasons,
                 required,
-                targets
+                targets,
+                StoreEnrollmentGuard.sameProgramWarnings(
+                        jdbc,
+                        student.getStudentId(),
+                        classItem.getClassId()
+                )
         );
     }
 
@@ -1354,7 +1405,12 @@ public class ClassManagementService {
             }
 
             Map<String, BigDecimal> targets = studentTargetRepository
-                    .findByStudentIdAndCourseId(student.getStudentId(), proposedCourseId)
+                    .findByStudentIdAndCourseId(
+                        student.getStudentId(),
+                        CourseProgram.canonicalCourseId(
+                                proposedCourseId
+                        )
+                        )
                     .stream().collect(Collectors.toMap(
                             StudentTarget::getTargetType,
                             StudentTarget::getTargetValue,

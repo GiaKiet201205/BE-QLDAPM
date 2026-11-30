@@ -5,6 +5,8 @@ import com.example.demo.entity.*;
 import com.example.demo.exception.ApiException;
 import com.example.demo.repository.*;
 import lombok.RequiredArgsConstructor;
+import main.java.com.example.demo.service.CourseProgram;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -112,7 +114,15 @@ public class StudentManagementService {
         final Set<String> courseScope = allowedCourseIds;
 
         List<StudentTargetResponse> targets = studentTargetRepository.findByStudentId(studentId).stream()
-                .filter(target -> courseScope == null || courseScope.contains(target.getCourseId()))
+                .filter(target ->
+                    courseScope == null
+                    || courseScope.stream().anyMatch(courseId ->
+                        CourseProgram.sameProgram(
+                            courseId,
+                            target.getCourseId()
+                        )
+                    )
+                )
                 .map(target -> new StudentTargetResponse(
                         target.getStudentTargetId(),
                         target.getCourseId(),
@@ -358,7 +368,12 @@ public class StudentManagementService {
                             ClassTargetRequirement::getRequiredTarget));
 
             Map<String, BigDecimal> courseTargets =
-                    proposedTargets.getOrDefault(classItem.getCourseId(), Map.of());
+                    proposedTargets.getOrDefault(
+                        CourseProgram.canonicalCourseId(
+                            classItem.getCourseId()
+                        ),
+                        Map.of()
+);
 
             for (Map.Entry<String, BigDecimal> requirement : required.entrySet()) {
                 BigDecimal actual = courseTargets.get(requirement.getKey());
@@ -406,12 +421,18 @@ public class StudentManagementService {
         }
         if (values == null || values.isEmpty()) return;
 
-        if (!values.keySet().equals(rule.types())) {
+        if (
+            !rule.types().containsAll(values.keySet())
+            || (
+                !"course-toeic".equals(courseId)
+                && !values.keySet().equals(rule.types())
+            )
+        ) {
             throw new ApiException(HttpStatus.BAD_REQUEST,
                     "Configure all target fields for " + courseId + " or leave the course target blank");
         }
 
-        for (String type : rule.types()) {
+        for (String type : values.keySet()) {
             BigDecimal value = values.get(type);
             TargetRange range = rule.ranges().get(type);
             validateRange(type, value, range.min(), range.max(), range.step());
@@ -482,23 +503,47 @@ public class StudentManagementService {
     private Map<String, Map<String, BigDecimal>> normalizedTargets(
             Map<String, Map<String, BigDecimal>> targets
     ) {
-        if (targets == null) return Map.of();
+        if (targets == null) {
+            return Map.of();
+        }
 
-        Map<String, Map<String, BigDecimal>> result = new LinkedHashMap<>();
+        Map<String, Map<String, BigDecimal>> result =
+                new LinkedHashMap<>();
+
         targets.forEach((courseId, values) -> {
-            if (courseId == null || courseId.isBlank()) return;
-            Map<String, BigDecimal> normalizedValues = new LinkedHashMap<>();
-            if (values != null) {
-                values.forEach((type, value) -> {
-                    if (type != null && !type.isBlank() && value != null) {
-                        normalizedValues.put(type.trim().toUpperCase(), value);
-                    }
-                });
+            if (courseId == null || courseId.isBlank()) {
+                return;
             }
-            if (!normalizedValues.isEmpty()) {
-                result.put(courseId.trim(), normalizedValues);
+
+            String canonicalCourse =
+                    CourseProgram.canonicalCourseId(
+                        courseId.trim()
+                    );
+
+            if (values == null) {
+                return;
             }
+
+            values.forEach((type, value) -> {
+                if (
+                    type != null
+                    && !type.isBlank()
+                    && value != null
+                ) {
+                    result
+                        .computeIfAbsent(
+                            canonicalCourse,
+                            key -> new LinkedHashMap<>()
+                        )
+                        .merge(
+                            type.trim().toUpperCase(),
+                            value,
+                            BigDecimal::max
+                        );
+                }
+            });
         });
+
         return result;
     }
 
