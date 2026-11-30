@@ -27,6 +27,7 @@ import static com.example.demo.storefront.StoreDtos.*;
 @EnabledIfEnvironmentVariable(named="GK_STORE_DB_TEST",matches="true")
 class StoreDatabaseIntegrationTest {
  @Autowired com.example.demo.service.ClassManagementService classService;
+ @Autowired com.example.demo.payment.PaymentLedger ledger;
  @Autowired StoreService store;@Autowired JdbcTemplate db;@Autowired MockMvc http;@Autowired JwtUtil jwt;
  String a,b,admin,course,cl;
  Authentication actor(String name,String role){return new UsernamePasswordAuthenticationToken(name,null,List.of(new SimpleGrantedAuthority("ROLE_"+role)));}
@@ -89,11 +90,23 @@ class StoreDatabaseIntegrationTest {
   assertTrue(later.deferredPayment());
   assertEquals(1,store.catalog(false).classes().stream().filter(x->x.id().equals(cl)).findFirst().orElseThrow().seats());
   db.update("UPDATE storefront_orders SET reservation_expires_at=CURRENT_TIMESTAMP-interval '1 day' WHERE order_id=?",later.id());
-  assertEquals(0,db.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id IN (SELECT order_id FROM storefront_orders WHERE payment_deferred AND status='PENDING' AND reservation_expires_at<=CURRENT_TIMESTAMP) AND NOT payment_deferred",Integer.class));
+  assertFalse(ledger.expiredRegistrations().contains(later.id()));
+  ledger.expireRegistration(later.id());
+  assertEquals("PENDING",store.orders(a()).get(0).status());
+  assertThrows(ApiException.class,()->ledger.prepare(a,later.id(),"VNPAY"));
   var upfront=store.checkout(b(),checkout("upfront"));
   assertThrows(ApiException.class,()->store.confirm(actor(admin,"ADMIN"),later.id(),new Confirm(LocalDate.now().plusDays(7),"Review deferred",false)));
   store.cancel(b(),upfront.id());
   assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),later.id(),new Confirm(LocalDate.now().plusDays(7),"Review deferred",false)).status());
+ }
+ @Test void confirmedExtraClassPreservesExistingPersonalTarget(){
+  String student="target-"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",student,student,"Existing TOEIC learner",a);
+  db.update("INSERT INTO student_targets(student_target_id,student_id,course_id,target_type,target_value) VALUES (?,?,?,?,?)","target-"+UUID.randomUUID(),student,course,"LR_TOTAL",950);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),cl,"LR_TOTAL",800);
+  var order=store.checkout(a(),checkout("same-program-target-unchanged"));
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"Check personal target",false)).status());
+  assertEquals(950,db.queryForObject("SELECT target_value FROM student_targets WHERE student_id=? AND course_id=? AND target_type='LR_TOTAL'",BigDecimal.class,student,course).intValue());
  }
  @Test void existingStudentTargetsAreNeverSilentlyRaised(){
   String student="target-"+UUID.randomUUID().toString().substring(0,8);
