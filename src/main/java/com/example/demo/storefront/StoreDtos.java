@@ -5,24 +5,121 @@ import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public class StoreDtos {
  public record Course(String id,String title,String category,String level,String duration,int lessons,
   String target,BigDecimal price,String image,String entry,String description,List<String> outcomes,List<String> syllabus,boolean featured,boolean published) {}
- public record Opening(String id,String code,String courseId,String date,String time,String location,String mode,int seats,int capacity,boolean open) {}
+ public record Opening(String id,String code,String courseId,String date,String time,String location,String mode,int seats,int capacity,boolean open,Map<String,BigDecimal> requiredTargets) {}
  public record Catalog(List<Course> courses,List<Opening> classes) {}
+ // The acknowledgement preserves existing consent checks; presentation fields are separate.
+ public record ProgramWarning(String acknowledgement,String programId,
+  String currentClassCode,String currentClassName,Map<String,BigDecimal> currentTargets,
+  String newClassCode,String newClassName,Map<String,BigDecimal> newTargets) {}
  public record CartRow(@NotBlank @Size(max=50) String courseId,@NotBlank @Size(max=50) String classId) {}
  public record CartMerge(@NotNull @Size(max=30) List<@Valid CartRow> items) {}
  public record Profile(@NotBlank @Size(max=100) String fullName,
   @NotBlank @Email @Size(max=100) String email,
   @Pattern(regexp="^$|^\\+?[0-9]{9,15}$") @Size(max=15) String phone) {}
- public record Checkout(@NotBlank @Size(max=80) String requestKey,
-  @NotEmpty @Size(max=20) List<@Valid CartRow> items,
-  @NotNull @Valid Profile profile) {}
- public record Enrollment(String id,String courseId,String classId,String title,String classCode,String classStatus,String status,Instant joinedAt) {}
+ public record Checkout(
+      @NotBlank @Size(max=80)
+      String requestKey,
+
+      @NotEmpty @Size(max=20)
+      List<@Valid CartRow> items,
+
+      @NotNull @Valid
+      Profile profile,
+
+      List<String> acknowledgedWarnings,
+      Boolean deferredPayment
+  ) {
+      public Checkout(String requestKey,List<CartRow> items,Profile profile,List<String> acknowledgedWarnings) {
+          this(requestKey,items,profile,acknowledgedWarnings,false);
+      }
+      public Checkout(
+          String requestKey,
+          List<CartRow> items,
+          Profile profile
+      ) {
+          this(
+              requestKey,
+              items,
+              profile,
+              List.of()
+          );
+      }
+  }
+ public record Enrollment(
+    String id,
+    String courseId,
+    String classId,
+    String title,
+    String classCode,
+    String classStatus,
+    String status,
+    Instant joinedAt,
+    String inactiveReason,
+    String className,
+    Map<String,BigDecimal> requiredTargets
+) {
+    // Retain existing constructors for callers that have not requested class details.
+    public Enrollment(
+        String id,
+        String courseId,
+        String classId,
+        String title,
+        String classCode,
+        String classStatus,
+        String status,
+        Instant joinedAt,
+        String inactiveReason
+    ) {
+        this(id,courseId,classId,title,classCode,classStatus,status,joinedAt,
+             inactiveReason,null,Map.of());
+    }
+    public Enrollment(
+        String id,
+        String courseId,
+        String classId,
+        String title,
+        String classCode,
+        String classStatus,
+        String status,
+        Instant joinedAt
+    ) {
+        this(id,courseId,classId,title,classCode,classStatus,status,joinedAt,
+             null,null,Map.of());
+    }
+}
+ public record OrderPage(List<Order> items,long total,int page,int size) {}
  public record OrderItem(String id,String orderId,String courseId,String classId,String title,String classCode,
   BigDecimal amount,String status,Instant purchasedAt) {}
- public record Order(String id,String username,String fullName,String email,String phone,String status,BigDecimal amount,Instant createdAt,List<OrderItem> items,String paymentStatus,Instant paidAt,String fulfillmentError) {}
+ public record Order(String id,String username,String fullName,String email,String phone,String status,BigDecimal amount,Instant createdAt,List<OrderItem> items,String paymentStatus,Instant paidAt,String fulfillmentError,java.time.LocalDate paymentDueDate,String confirmationNote,String confirmedBy,Instant confirmedAt,String paymentMethod,String receiptReference,Instant reservationExpiresAt,boolean reviewRequired,boolean deferredPayment) {}
+ public record Confirm(
+    @NotNull java.time.LocalDate paymentDueDate,
+
+    @NotBlank @Size(max=500)
+    String note,
+
+    boolean reactivate,
+
+    List<String> acknowledgedWarnings
+) {
+    public Confirm(
+        java.time.LocalDate paymentDueDate,
+        String note,
+        boolean reactivate
+    ) {
+        this(
+            paymentDueDate,
+            note,
+            reactivate,
+            List.of()
+        );
+    }
+}
+ public record ManualReceipt(@NotBlank @Pattern(regexp="CASH|BANK_TRANSFER") String method,@NotBlank @Size(max=100) String reference,@NotNull BigDecimal amount) {}
  public record CourseEdit(@NotBlank @Size(max=150) String title,@NotBlank @Size(max=40) String category,
   @Size(max=30) String level,@Min(0) @Max(260) Integer weeks,@Min(0) @Max(2000) int lessons,
   @Size(max=150) String target,@DecimalMin("0.0") @Digits(integer=12,fraction=2) BigDecimal price,

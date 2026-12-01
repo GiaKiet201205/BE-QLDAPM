@@ -1,10 +1,12 @@
 package com.example.demo.service;
 
 import com.example.demo.dto.ClassDtos.*;
+import com.example.demo.storefront.StoreEnrollmentGuard;
 import com.example.demo.entity.*;
 import com.example.demo.exception.ApiException;
 import com.example.demo.repository.*;
 import lombok.RequiredArgsConstructor;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
@@ -338,7 +340,8 @@ public class ClassManagementService {
                         "Class target requirements are locked once the class is running");
             }
         } else {
-            ensureRosterStillEligible(classItem, request.courseId(), request.targetRequirements());
+            // Class targets describe outcomes; existing members are not gated
+            // on the target values stored in their personal profiles.
             replaceRequirements(classId, request.targetRequirements());
         }
 
@@ -480,12 +483,12 @@ public class ClassManagementService {
 
         List<String> affected = new ArrayList<>();
         for (String studentId : ids) {
-            Student student = studentRepository.findById(studentId)
-                    .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
-                            "Student not found: " + studentId));
-            // Serialize concurrent enrollment/timetable mutations for this student.
-            jdbc.queryForObject("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",
-                    String.class, studentId);
+            // Lock before reading the status used by eligibility.
+            if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+                throw new ApiException(HttpStatus.NOT_FOUND,"Student not found: "+studentId);
+            Student student = studentRepository.findById(studentId).orElseThrow();
+            if(jdbc.queryForObject("SELECT count(*) FROM storefront_orders o JOIN storefront_order_items i ON i.order_id=o.order_id JOIN students s ON s.username=o.username WHERE s.student_id=? AND i.class_id=? AND "+StoreEnrollmentGuard.RESERVED,Integer.class,studentId,classId)>0)
+                throw new ApiException(HttpStatus.CONFLICT,"Student has a pending website registration for this class; confirm it in Website orders.");
             EligibilityResponse eligibility = eligibility(student, classItem);
             if (!eligibility.eligible()) {
                 throw new ApiException(HttpStatus.CONFLICT,
@@ -497,13 +500,39 @@ public class ClassManagementService {
                 continue;
             }
 
+            List<String> warnings = eligibility.warnings();
+
+                if (
+                !warnings.isEmpty()
+                && (
+                        request.acknowledgedWarnings() == null
+                        || !request.acknowledgedWarnings()
+                        .containsAll(warnings)
+                )
+                ) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "Học viên " + student.getFullName()
+                        + " đang học lớp cùng chương trình. "
+                        + "Cần xác nhận cảnh báo trước khi phân lớp."
+                );
+                }
+
             int remaining = jdbc.queryForObject(
                     "SELECT c.capacity - (SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE') " +
                     "- (SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id " +
-                    "WHERE oi.class_id=c.class_id AND o.status='PENDING' AND o.username IS DISTINCT FROM " +
+                    "WHERE oi.class_id=c.class_id AND "+StoreEnrollmentGuard.RESERVED+" AND o.username IS DISTINCT FROM " +
                     "(SELECT username FROM students WHERE student_id=?)) FROM classes c WHERE c.class_id=?",
                     Integer.class, studentId, classId);
             if (remaining <= 0) throw new ApiException(HttpStatus.CONFLICT, "Class capacity is full, including pending website registrations");
+            boolean restoringFromLeave =
+                existing.isPresent()
+                && "INACTIVE".equalsIgnoreCase(
+                        existing.get().getStatus()
+                )
+                && "STUDENT_ON_LEAVE".equals(
+                        existing.get().getInactiveReason()
+                );
             ClassStudent membership = existing.orElseGet(() -> ClassStudent.builder()
                     .classStudentId(newId("class-student"))
                     .classId(classId)
@@ -514,7 +543,18 @@ public class ClassManagementService {
             membership.setInactiveReason(null);
             membership.setInactivatedAt(null);
             classStudentRepository.saveAndFlush(membership);
-            affected.add(studentId);
+
+                if (restoringFromLeave) {
+                audit(
+                        actor.username(),
+                        "RESTORE_SUSPENDED_MEMBERSHIP",
+                        classId,
+                        "Restored suspended membership for student "
+                        + studentId
+                );
+                }
+
+                affected.add(studentId);
         }
 
         if (affected.isEmpty()) {
@@ -529,17 +569,29 @@ public class ClassManagementService {
 
     /** Internal fulfillment: callers cannot supply a paid flag or an arbitrary student. */
     @Transactional
-    public void enrollPaidOrder(String orderId) {
+    public void enrollPaidOrder(String orderId) { fulfillStoreOrder(orderId,null,false); }
+
+    @Transactional
+    public void confirmStoreOrder(String orderId,Authentication authentication,boolean reactivate) {
+        Actor actor=actor(authentication);
+        if(!"ADMIN".equals(actor.role()))throw new ApiException(HttpStatus.FORBIDDEN,"Admin required");
+        fulfillStoreOrder(orderId,actor.username(),reactivate);
+    }
+    private void fulfillStoreOrder(String orderId,String confirmedBy,boolean reactivate) {
         String username = jdbc.queryForObject("SELECT username FROM storefront_orders WHERE order_id=?", String.class, orderId);
         jdbc.queryForObject("SELECT username FROM users WHERE username=? FOR UPDATE", String.class, username);
         Map<String,Object> order = jdbc.queryForMap("SELECT status,payment_status FROM storefront_orders WHERE order_id=? FOR UPDATE", orderId);
-        if (!"PAID".equals(order.get("payment_status"))) throw new ApiException(HttpStatus.CONFLICT,"Payment is not verified");
+        if (confirmedBy==null && !"PAID".equals(order.get("payment_status"))) throw new ApiException(HttpStatus.CONFLICT,"Payment is not verified");
         if ("CONFIRMED".equals(order.get("status"))) return;
         if (!"PENDING".equals(order.get("status"))) throw new ApiException(HttpStatus.CONFLICT,"Order is cancelled; manual resolution required");
         if (jdbc.queryForObject("SELECT count(*) FROM users WHERE username=? AND role_id='USER' AND status='ACTIVE'",Integer.class,username)!=1) throw new ApiException(HttpStatus.CONFLICT,"Customer account is unavailable");
         List<String> classIds = jdbc.queryForList("SELECT class_id FROM storefront_order_items WHERE order_id=? ORDER BY class_id",String.class,orderId);
         for (String classId : classIds) jdbc.queryForObject("SELECT class_id FROM classes WHERE class_id=? FOR UPDATE",String.class,classId);
-        String studentId=jdbc.queryForObject("SELECT student_id FROM students WHERE username=? FOR UPDATE",String.class,username);
+        StoreEnrollmentGuard.linkedStudent(jdbc,username);
+        if(com.example.demo.storefront.StoreEnrollmentGuard.onLeave(jdbc,username)&&(confirmedBy==null||!reactivate))throw new ApiException(HttpStatus.CONFLICT,"Student is on leave; explicit review required");
+        if(!"PAID".equals(order.get("payment_status"))&&jdbc.queryForObject("SELECT count(*) FROM storefront_orders WHERE order_id=? AND NOT payment_deferred AND reservation_expires_at<=CURRENT_TIMESTAMP",Integer.class,orderId)>0)throw new ApiException(HttpStatus.CONFLICT,"Registration reservation expired");
+        com.example.demo.storefront.StoreEnrollmentGuard.validate(jdbc,username,classIds,com.example.demo.storefront.StoreEnrollmentGuard.orderTargets(jdbc,orderId),false);
+        String studentId=com.example.demo.storefront.StoreEnrollmentGuard.ensureStudent(jdbc,username,orderId);
         Student student=studentRepository.findById(studentId).orElseThrow();
         for(String classId:classIds){
             AcademicClass classItem=requireClass(classId);
@@ -547,13 +599,15 @@ public class ClassManagementService {
             if(existing.isPresent()&&"ACTIVE".equals(existing.get().getStatus()))continue;
             EligibilityResponse eligible=eligibility(student,classItem);
             if(!eligible.eligible())throw new ApiException(HttpStatus.CONFLICT,String.join("; ",eligible.reasons()));
-            int remaining=jdbc.queryForObject("SELECT c.capacity-(SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE')-(SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id WHERE oi.class_id=c.class_id AND o.status='PENDING' AND o.username<>?) FROM classes c WHERE c.class_id=?",Integer.class,username,classId);
+            int remaining=jdbc.queryForObject("SELECT c.capacity-(SELECT count(*) FROM class_students cs WHERE cs.class_id=c.class_id AND cs.status='ACTIVE')-(SELECT count(*) FROM storefront_order_items oi JOIN storefront_orders o ON o.order_id=oi.order_id WHERE oi.class_id=c.class_id AND "+StoreEnrollmentGuard.RESERVED+" AND o.username<>?) FROM classes c WHERE c.class_id=?",Integer.class,username,classId);
             if(remaining<=0)throw new ApiException(HttpStatus.CONFLICT,"Class capacity is full");
             ClassStudent member=existing.orElseGet(()->ClassStudent.builder().classStudentId(newId("class-student")).classId(classId).studentId(studentId).joinedAt(Instant.now()).build());
             member.setStatus("ACTIVE");member.setInactiveReason(null);member.setInactivatedAt(null);classStudentRepository.saveAndFlush(member);
         }
-        jdbc.update("UPDATE storefront_orders SET status='CONFIRMED' WHERE order_id=?",orderId);
-        audit(username,"PAYMENT_ENROLLMENT",orderId,"Automatically enrolled after verified gateway payment");
+        jdbc.update("UPDATE storefront_orders SET status='CONFIRMED',fulfillment_error=CASE WHEN fulfillment_error=? THEN NULL ELSE fulfillment_error END WHERE order_id=?",com.example.demo.storefront.StoreEnrollmentGuard.ENROLLMENT_ERROR,orderId);
+        if(confirmedBy!=null)jdbc.update("UPDATE storefront_orders SET confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",confirmedBy,orderId);
+        else jdbc.update("UPDATE storefront_orders SET confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?",orderId);
+        auditLogRepository.save(AuditLog.builder().auditLogId(newId("audit")).username(confirmedBy==null?username:confirmedBy).action(confirmedBy==null?"PAYMENT_ENROLLMENT":"CONFIRM_STORE_ENROLLMENT").entityType("STORE_ORDER").entityId(orderId).description("Store enrollment confirmed").createdAt(Instant.now()).build());
     }
 
     @Transactional
@@ -1083,20 +1137,18 @@ public class ClassManagementService {
                         ClassTargetRequirement::getTargetType,
                         ClassTargetRequirement::getRequiredTarget));
         Map<String, BigDecimal> targets = studentTargetRepository
-                .findByStudentIdAndCourseId(student.getStudentId(), classItem.getCourseId())
+                .findByStudentIdAndCourseId(
+                student.getStudentId(),
+                CourseProgram.canonicalCourseId(
+                        classItem.getCourseId()
+                )
+)
                 .stream().collect(Collectors.toMap(
                         StudentTarget::getTargetType,
                         StudentTarget::getTargetValue,
                         (left, right) -> right));
 
-        for (Map.Entry<String, BigDecimal> requirement : required.entrySet()) {
-            BigDecimal value = targets.get(requirement.getKey());
-            if (value == null) {
-                reasons.add("Missing target " + requirement.getKey());
-            } else if (value.compareTo(requirement.getValue()) < 0) {
-                reasons.add(requirement.getKey() + " target is below class requirement");
-            }
-        }
+        // Personal target values do not determine class admission eligibility.
         if (reasons.isEmpty()) {
             String collision = studentScheduleGuard.enrollmentConflict(
                     student.getStudentId(), classItem.getClassId());
@@ -1105,10 +1157,17 @@ public class ClassManagementService {
 
         return new EligibilityResponse(
                 reasons.isEmpty(),
-                reasons.isEmpty() ? null : "TARGET_OR_STATUS_MISMATCH",
+                reasons.isEmpty()
+                        ? null
+                        : "STATUS_OR_SCHEDULE_MISMATCH",
                 reasons,
                 required,
-                targets
+                targets,
+                StoreEnrollmentGuard.sameProgramWarnings(
+                        jdbc,
+                        student.getStudentId(),
+                        classItem.getClassId()
+                )
         );
     }
 
@@ -1314,45 +1373,6 @@ public class ClassManagementService {
                         .build())
                 .toList();
         targetRequirementRepository.saveAll(entities);
-    }
-
-    private void ensureRosterStillEligible(
-            AcademicClass currentClass,
-            String proposedCourseId,
-            List<TargetRequirementInput> proposedRequirements
-    ) {
-        List<ClassStudent> memberships =
-                classStudentRepository.findByClassIdAndStatusIgnoreCase(currentClass.getClassId(), "ACTIVE");
-        if (memberships.isEmpty()) return;
-
-        Map<String, BigDecimal> required = proposedRequirements.stream()
-                .collect(Collectors.toMap(
-                        item -> item.targetType().trim().toUpperCase(),
-                        TargetRequirementInput::requiredTarget,
-                        (left, right) -> right));
-
-        for (ClassStudent membership : memberships) {
-            Student student = studentRepository.findById(membership.getStudentId()).orElse(null);
-            if (student == null || !"Active".equalsIgnoreCase(student.getStatus())) {
-                throw new ApiException(HttpStatus.CONFLICT,
-                        "New class configuration would make an active roster member ineligible");
-            }
-
-            Map<String, BigDecimal> targets = studentTargetRepository
-                    .findByStudentIdAndCourseId(student.getStudentId(), proposedCourseId)
-                    .stream().collect(Collectors.toMap(
-                            StudentTarget::getTargetType,
-                            StudentTarget::getTargetValue,
-                            (left, right) -> right));
-
-            for (Map.Entry<String, BigDecimal> requirement : required.entrySet()) {
-                BigDecimal actual = targets.get(requirement.getKey());
-                if (actual == null || actual.compareTo(requirement.getValue()) < 0) {
-                    throw new ApiException(HttpStatus.CONFLICT,
-                            "New class target would make " + student.getFullName() + " ineligible");
-                }
-            }
-        }
     }
 
     private void ensureClassHistoryInsideDateRange(

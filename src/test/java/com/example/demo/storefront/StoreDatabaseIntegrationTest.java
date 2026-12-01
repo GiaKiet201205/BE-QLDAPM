@@ -27,6 +27,7 @@ import static com.example.demo.storefront.StoreDtos.*;
 @EnabledIfEnvironmentVariable(named="GK_STORE_DB_TEST",matches="true")
 class StoreDatabaseIntegrationTest {
  @Autowired com.example.demo.service.ClassManagementService classService;
+ @Autowired com.example.demo.payment.PaymentLedger ledger;
  @Autowired StoreService store;@Autowired JdbcTemplate db;@Autowired MockMvc http;@Autowired JwtUtil jwt;
  String a,b,admin,course,cl;
  Authentication actor(String name,String role){return new UsernamePasswordAuthenticationToken(name,null,List.of(new SimpleGrantedAuthority("ROLE_"+role)));}
@@ -37,6 +38,108 @@ class StoreDatabaseIntegrationTest {
   for(String name:List.of(a,b,admin))db.update("INSERT INTO users(username,email,password_hash,role_id,status) VALUES (?,?,?,?,'ACTIVE')",name,name+"@example.invalid","test-credential-stamp",name.equals(admin)?"ADMIN":"USER");
   db.update("INSERT INTO courses(course_id,name,status,price,category) VALUES (?,'Integration course','ACTIVE',1234567,'TOEIC')",course);
   db.update("INSERT INTO classes(class_id,course_id,class_code,name,start_date,end_date,status,storefront_open,capacity,location,schedule_label) VALUES (?,?,?,'Integration class',?,?,'READY',true,2,'Test campus','Test schedule')",cl,course,cl,LocalDate.now().plusDays(7),LocalDate.now().plusDays(70));
+ }
+ @Test void myEnrollmentsIncludeRunningClassNameAndTargetsWithoutExposingOtherStudents(){
+  String student="mine-"+UUID.randomUUID().toString().substring(0,8);
+  String classId="running-"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",
+      student,student,"Linked enrollment student",a);
+  db.update("INSERT INTO classes(class_id,course_id,class_code,name,start_date,end_date,status,storefront_open,capacity,location,schedule_label) VALUES (?,?,?,'TOEIC Foundation 650',?,?,'RUNNING',false,18,'Campus','Morning')",
+      classId,course,"TOEIC-650-MOR-01",LocalDate.now().minusDays(12),LocalDate.now().plusDays(45));
+  db.update("INSERT INTO class_students(class_student_id,class_id,student_id,status) VALUES (?,?,?,'ACTIVE')",
+      "member-"+UUID.randomUUID(),classId,student);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)",
+      "target-"+UUID.randomUUID(),classId,"LR_TOTAL",650);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)",
+      "target-"+UUID.randomUUID(),classId,"SW_TOTAL",180);
+  var mine=store.enrollments(a());
+  assertEquals(1,mine.size());
+  assertEquals("TOEIC Foundation 650",mine.get(0).className());
+  assertEquals("RUNNING",mine.get(0).classStatus());
+  assertEquals(650,mine.get(0).requiredTargets().get("LR_TOTAL").intValue());
+  assertEquals(180,mine.get(0).requiredTargets().get("SW_TOTAL").intValue());
+  assertTrue(store.enrollments(b()).isEmpty());
+ }
+ @Test void structuredWarningsPreserveConsentForUserAndAdmin(){
+  String student="store_student_"+UUID.randomUUID().toString().substring(0,8);
+  String currentClass="store_running_"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",student,student,"Student with TOEIC target",a);
+  db.update("INSERT INTO classes(class_id,course_id,class_code,name,start_date,end_date,status,storefront_open,capacity,location,schedule_label) VALUES (?,?,?,'TOEIC 950+',?,?,'RUNNING',false,10,'Test campus','Existing schedule')",
+          currentClass,course,currentClass,LocalDate.now().minusDays(4),LocalDate.now().plusDays(90));
+  db.update("INSERT INTO class_students(class_student_id,class_id,student_id,status) VALUES (?,?,?,'ACTIVE')","member-"+UUID.randomUUID(),currentClass,student);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),currentClass,"LR_TOTAL",950);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),cl,"LR_TOTAL",650);
+
+  var details=store.enrollmentWarnings(a(),List.of(new CartRow(course,cl)));
+  assertEquals(1,details.size());
+  ProgramWarning warning=details.get(0);
+  assertEquals(course,warning.programId());
+  assertEquals(currentClass,warning.currentClassCode());
+  assertEquals(950,warning.currentTargets().get("LR_TOTAL").intValue());
+  assertEquals(650,warning.newTargets().get("LR_TOTAL").intValue());
+  assertEquals(List.of(warning.acknowledgement()),StoreEnrollmentGuard.sameProgramWarnings(db,student,cl));
+  assertThrows(ApiException.class,()->store.checkout(a(),checkout("warning-not-acknowledged")));
+  var order=store.checkout(a(),new Checkout("warning-acknowledged",List.of(new CartRow(course,cl)),profile(),List.of(warning.acknowledgement())));
+  assertEquals(1,store.adminEnrollmentWarnings(actor(admin,"ADMIN"),order.id()).size());
+  assertThrows(ApiException.class,()->store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"manual",false)));
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"manual",false,List.of(warning.acknowledgement()))).status());
+ }
+ @Test void deferredRegistrationDoesNotExpireOrReserveSeatsAndRequiresAdminApproval(){
+  db.update("UPDATE classes SET capacity=1 WHERE class_id=?",cl);
+  var later=store.checkout(a(),new Checkout("deferred",List.of(new CartRow(course,cl)),profile(),List.of(),true));
+  assertTrue(later.deferredPayment());
+  assertEquals(1,store.catalog(false).classes().stream().filter(x->x.id().equals(cl)).findFirst().orElseThrow().seats());
+  db.update("UPDATE storefront_orders SET reservation_expires_at=CURRENT_TIMESTAMP-interval '1 day' WHERE order_id=?",later.id());
+  assertFalse(ledger.expiredRegistrations().contains(later.id()));
+  ledger.expireRegistration(later.id());
+  assertEquals("PENDING",store.orders(a()).get(0).status());
+  assertThrows(ApiException.class,()->ledger.prepare(a,later.id(),"VNPAY"));
+  var upfront=store.checkout(b(),checkout("upfront"));
+  assertThrows(ApiException.class,()->store.confirm(actor(admin,"ADMIN"),later.id(),new Confirm(LocalDate.now().plusDays(7),"Review deferred",false)));
+  store.cancel(b(),upfront.id());
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),later.id(),new Confirm(LocalDate.now().plusDays(7),"Review deferred",false)).status());
+ }
+ @Test void confirmedExtraClassPreservesExistingPersonalTarget(){
+  String student="target-"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",student,student,"Existing TOEIC learner",a);
+  db.update("INSERT INTO student_targets(student_target_id,student_id,course_id,target_type,target_value) VALUES (?,?,?,?,?)","target-"+UUID.randomUUID(),student,course,"LR_TOTAL",950);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),cl,"LR_TOTAL",800);
+  var order=store.checkout(a(),checkout("same-program-target-unchanged"));
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"Check personal target",false)).status());
+  assertEquals(950,db.queryForObject("SELECT target_value FROM student_targets WHERE student_id=? AND course_id=? AND target_type='LR_TOTAL'",BigDecimal.class,student,course).intValue());
+ }
+ @Test void existingStudentWithoutPersonalTargetCanRegisterChosenClassTarget(){
+  String student="choice-"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",student,student,"Learner choosing a TOEIC goal",a);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)",
+      "required-"+UUID.randomUUID(),cl,"LR_TOTAL",900);
+  var order=store.checkout(a(),checkout("learner-with-no-personal-target"));
+  assertEquals("PENDING",order.status());
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"Learner's selected goal",false)).status());
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM student_targets WHERE student_id=?",Integer.class,student));
+  assertEquals(1,db.queryForObject("SELECT count(*) FROM class_students WHERE student_id=? AND class_id=? AND status='ACTIVE'",Integer.class,student,cl));
+ }
+ @Test void existingStudentTargetsAreNeverSilentlyRaised(){
+  String student="target-"+UUID.randomUUID().toString().substring(0,8);
+  db.update("INSERT INTO students(student_id,student_code,full_name,status,username) VALUES (?,?,?,'Active',?)",student,student,"Existing student",a);
+  db.update("INSERT INTO student_targets(student_target_id,student_id,course_id,target_type,target_value) VALUES (?,?,?,?,?)","target-"+UUID.randomUUID(),student,course,"LR_TOTAL",650);
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","target-"+UUID.randomUUID(),cl,"LR_TOTAL",900);
+  var order=store.checkout(a(),checkout("no-auto-target-upgrade"));
+  assertEquals("CONFIRMED",store.confirm(actor(admin,"ADMIN"),order.id(),
+      new Confirm(LocalDate.now().plusDays(7),"Learner chose higher class target",false)).status());
+  assertEquals(650,db.queryForObject("SELECT target_value FROM student_targets WHERE student_id=? AND course_id=? AND target_type='LR_TOTAL'",BigDecimal.class,student,course).intValue());
+ }
+ @Test void adminOrderPaginationIncludesOlderOrdersAndServerSideFilters(){
+  for(int i=0;i<4;i++){
+   String name="paging_"+UUID.randomUUID().toString().substring(0,8);
+   db.update("INSERT INTO storefront_orders(order_id,username,request_key,request_hash,amount,payment_status,status) VALUES (?,?,?,?,?,'UNPAID','PENDING')",name,a,name,name,BigDecimal.valueOf(1000));
+  }
+  var first=store.adminOrderPage(0,2,"all");
+  assertEquals(2,first.items().size());
+  assertTrue(first.total()>=4);
+  assertNotEquals(first.items().get(0).id(),store.adminOrderPage(1,2,"all").items().get(0).id());
+  assertEquals(0,store.adminOrderPage(0,20,"debt").items().size());
+  assertThrows(ApiException.class,()->store.adminOrderPage(0,200,"all"));
  }
  @Test void catalogReadsCurrentDatabaseAndRespectsPublication(){
   assertTrue(store.catalog(false).courses().stream().anyMatch(c->c.id().equals(course)&&c.price().compareTo(new BigDecimal("1234567"))==0));
@@ -53,10 +156,10 @@ class StoreDatabaseIntegrationTest {
   store.mergeCart(a(),List.of(new CartRow(course,cl)));var order=store.checkout(a(),checkout("same-key"));
   assertEquals("PENDING",order.status());assertEquals(1234567,order.amount().intValue());assertEquals(order.id(),store.checkout(a(),checkout("same-key")).id());
   assertEquals(1,store.orders(a()).size());assertTrue(store.cart(a()).isEmpty());assertTrue(store.orders(b()).isEmpty());
-  assertEquals(1,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
   assertEquals(0,db.queryForObject("SELECT count(*) FROM class_students WHERE class_id=?",Integer.class,cl));
   var updated=store.profile(a(),new Profile("Tên mới","updated@example.invalid","0909999999"));assertEquals(a+"@example.invalid",updated.email());assertEquals("updated@example.invalid",updated.contactEmail());
-  assertEquals("Tên mới",db.queryForObject("SELECT full_name FROM students WHERE username=?",String.class,a));
+  assertEquals("Tên mới",db.queryForObject("SELECT display_name FROM users WHERE username=?",String.class,a));
  }
  @Test void fullClassAndCancellationRespectReservationsAndOwnership(){
   db.update("UPDATE classes SET capacity=1 WHERE class_id=?",cl);var first=store.checkout(a(),checkout("first"));
@@ -65,11 +168,25 @@ class StoreDatabaseIntegrationTest {
   assertEquals("PENDING",store.checkout(b(),checkout("second")).status());
  }
  @Test void confirmAddsRosterExactlyOnceAndConvertsPendingReservation(){
-  var order=store.checkout(a(),checkout("confirm"));store.confirm(actor(admin,"ADMIN"),order.id());store.confirm(actor(admin,"ADMIN"),order.id());
+  var order=store.checkout(a(),checkout("confirm"));store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"Test deferred tuition",false));store.confirm(actor(admin,"ADMIN"),order.id());
   assertEquals("CONFIRMED",store.orders(a()).get(0).status());
   assertEquals(1,store.enrollments(a()).size());assertTrue(store.enrollments(b()).isEmpty());
   assertEquals(1,db.queryForObject("SELECT count(*) FROM class_students WHERE class_id=? AND status='ACTIVE'",Integer.class,cl));
   assertEquals(1,store.catalog(false).classes().stream().filter(c->c.id().equals(cl)).findFirst().orElseThrow().seats());
+ }
+ @Test void derivesTargetsAndRecordsManualTuition(){
+  db.update("INSERT INTO class_target_requirements(class_target_requirement_id,class_id,target_type,required_target) VALUES (?,?,?,?)","req-"+UUID.randomUUID(),cl,"LR_TOTAL",650);
+  var order=store.checkout(a(),checkout("targets"));
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
+  order=store.confirm(actor(admin,"ADMIN"),order.id(),new Confirm(LocalDate.now().plusDays(7),"Pay at campus",false));
+  assertEquals("CONFIRMED",order.status());assertEquals("UNPAID",order.paymentStatus());
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM student_targets t JOIN students s ON s.student_id=t.student_id WHERE s.username=?",Integer.class,a));
+  var paid=store.receiveManual(actor(admin,"ADMIN"),order.id(),new ManualReceipt("CASH","receipt-"+UUID.randomUUID(),order.amount()));
+  assertEquals("PAID",paid.paymentStatus());assertEquals("CASH",paid.paymentMethod());assertEquals(1,store.enrollments(a()).size());
+ }
+ @Test void cancelledCheckoutDoesNotCreateStudent(){
+  var o=store.checkout(a(),checkout("cancel-no-student"));store.cancel(a(),o.id());
+  assertEquals(0,db.queryForObject("SELECT count(*) FROM students WHERE username=?",Integer.class,a));
  }
  @Test void apiProtectsRolesValidatesConsentAndDoesNotAcceptBrowserPrice()throws Exception{
   String token=jwt.generateToken(a,"USER","test-credential-stamp");

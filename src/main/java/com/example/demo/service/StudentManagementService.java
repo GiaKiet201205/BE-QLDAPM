@@ -5,6 +5,7 @@ import com.example.demo.entity.*;
 import com.example.demo.exception.ApiException;
 import com.example.demo.repository.*;
 import lombok.RequiredArgsConstructor;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -112,7 +113,15 @@ public class StudentManagementService {
         final Set<String> courseScope = allowedCourseIds;
 
         List<StudentTargetResponse> targets = studentTargetRepository.findByStudentId(studentId).stream()
-                .filter(target -> courseScope == null || courseScope.contains(target.getCourseId()))
+                .filter(target ->
+                    courseScope == null
+                    || courseScope.stream().anyMatch(courseId ->
+                        CourseProgram.sameProgram(
+                            courseId,
+                            target.getCourseId()
+                        )
+                    )
+                )
                 .map(target -> new StudentTargetResponse(
                         target.getStudentTargetId(),
                         target.getCourseId(),
@@ -216,11 +225,14 @@ public class StudentManagementService {
             Authentication authentication
     ) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
         validateStudentRequest(request, studentId);
 
         Map<String, Map<String, BigDecimal>> targets = normalizedTargets(request.targets());
-        ensureActiveClassCompatibility(student, targets);
+        // A personal target can be changed without affecting class membership.
 
         student.setStudentCode(request.studentCode().trim());
         student.setFullName(request.fullName().trim());
@@ -238,10 +250,29 @@ public class StudentManagementService {
     }
 
     @Transactional
+    public StudentDetailResponse linkAccount(String studentId,String username,Authentication authentication) {
+        Actor actor=requireAdmin(authentication);
+        username=username.trim();
+        if(jdbc.queryForList("SELECT username FROM users WHERE username=? AND role_id='USER' FOR UPDATE",String.class,username).isEmpty())throw new ApiException(HttpStatus.NOT_FOUND,"USER account not found");
+        requireStudent(studentId);
+        jdbc.queryForObject("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId);
+        if(jdbc.queryForObject("SELECT count(*) FROM students WHERE username=? AND student_id<>?",Integer.class,username,studentId)>0)throw new ApiException(HttpStatus.CONFLICT,"USER already linked to another student");
+        if(jdbc.update("UPDATE students SET username=? WHERE student_id=? AND (username IS NULL OR username=?)",username,studentId,username)!=1)throw new ApiException(HttpStatus.CONFLICT,"Student already linked to another account");
+        audit(actor.username(),"LINK_USER_ACCOUNT",studentId,"Linked USER "+username);
+        return getStudent(studentId,authentication);
+    }
+
+    @Transactional
     public void deleteStudent(String studentId, Authentication authentication) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
 
+        if (jdbc.queryForObject("SELECT count(*) FROM storefront_orders o JOIN students s ON s.username=o.username WHERE s.student_id=?",Integer.class,studentId)>0) {
+            throw new ApiException(HttpStatus.CONFLICT,"Cannot delete student with registration history");
+        }
         if (!classStudentRepository.findByStudentId(studentId).isEmpty()
                 || studentResultRepository.existsByStudentId(studentId)) {
             throw new ApiException(HttpStatus.CONFLICT,
@@ -267,6 +298,9 @@ public class StudentManagementService {
             Authentication authentication
     ) {
         Actor actor = requireAdmin(authentication);
+        jdbc.queryForList("SELECT u.username FROM users u JOIN students s ON s.username=u.username WHERE s.student_id=? FOR UPDATE OF u",String.class,studentId);
+        if(jdbc.queryForList("SELECT student_id FROM students WHERE student_id=? FOR UPDATE",String.class,studentId).isEmpty())
+            throw new ApiException(HttpStatus.NOT_FOUND,"Student not found");
         Student student = requireStudent(studentId);
         String nextStatus = normalizeStatus(request.status());
 
@@ -276,6 +310,9 @@ public class StudentManagementService {
                     "Cannot change student status from " + student.getStatus() + " to " + nextStatus);
         }
 
+        if ("Graduated".equals(nextStatus) && jdbc.queryForObject("SELECT count(*) FROM class_students cs JOIN classes c ON c.class_id=cs.class_id WHERE cs.student_id=? AND cs.status='ACTIVE' AND c.status IN ('DRAFT','READY','RUNNING')",Integer.class,studentId)>0) {
+            throw new ApiException(HttpStatus.CONFLICT,"Student still has unfinished classes");
+        }
         String previous = student.getStatus();
         student.setStatus(nextStatus);
         studentRepository.save(student);
@@ -307,40 +344,6 @@ public class StudentManagementService {
         audit(actor.username(), "CHANGE_STUDENT_STATUS", studentId,
                 "Changed student status from " + previous + " to " + nextStatus);
         return new StatusChangeResponse(getStudent(studentId, authentication), deactivatedClassIds);
-    }
-
-    private void ensureActiveClassCompatibility(
-            Student student,
-            Map<String, Map<String, BigDecimal>> proposedTargets
-    ) {
-        List<ClassStudent> activeMemberships =
-                classStudentRepository.findByStudentIdAndStatusIgnoreCase(student.getStudentId(), "ACTIVE");
-
-        for (ClassStudent membership : activeMemberships) {
-            AcademicClass classItem = classRepository.findById(membership.getClassId()).orElse(null);
-            if (classItem == null || !ASSIGNABLE_CLASS_STATUSES.contains(classItem.getStatus())) {
-                continue;
-            }
-
-            Map<String, BigDecimal> required = classTargetRequirementRepository
-                    .findByClassIdOrderByTargetTypeAsc(classItem.getClassId())
-                    .stream()
-                    .collect(Collectors.toMap(
-                            ClassTargetRequirement::getTargetType,
-                            ClassTargetRequirement::getRequiredTarget));
-
-            Map<String, BigDecimal> courseTargets =
-                    proposedTargets.getOrDefault(classItem.getCourseId(), Map.of());
-
-            for (Map.Entry<String, BigDecimal> requirement : required.entrySet()) {
-                BigDecimal actual = courseTargets.get(requirement.getKey());
-                if (actual == null || actual.compareTo(requirement.getValue()) < 0) {
-                    throw new ApiException(HttpStatus.CONFLICT,
-                            "Target changes would make this student ineligible for active class "
-                                    + classItem.getClassCode());
-                }
-            }
-        }
     }
 
     private void validateStudentRequest(StudentUpsertRequest request, String currentStudentId) {
@@ -378,12 +381,18 @@ public class StudentManagementService {
         }
         if (values == null || values.isEmpty()) return;
 
-        if (!values.keySet().equals(rule.types())) {
+        if (
+            !rule.types().containsAll(values.keySet())
+            || (
+                !"course-toeic".equals(courseId)
+                && !values.keySet().equals(rule.types())
+            )
+        ) {
             throw new ApiException(HttpStatus.BAD_REQUEST,
                     "Configure all target fields for " + courseId + " or leave the course target blank");
         }
 
-        for (String type : rule.types()) {
+        for (String type : values.keySet()) {
             BigDecimal value = values.get(type);
             TargetRange range = rule.ranges().get(type);
             validateRange(type, value, range.min(), range.max(), range.step());
@@ -454,23 +463,47 @@ public class StudentManagementService {
     private Map<String, Map<String, BigDecimal>> normalizedTargets(
             Map<String, Map<String, BigDecimal>> targets
     ) {
-        if (targets == null) return Map.of();
+        if (targets == null) {
+            return Map.of();
+        }
 
-        Map<String, Map<String, BigDecimal>> result = new LinkedHashMap<>();
+        Map<String, Map<String, BigDecimal>> result =
+                new LinkedHashMap<>();
+
         targets.forEach((courseId, values) -> {
-            if (courseId == null || courseId.isBlank()) return;
-            Map<String, BigDecimal> normalizedValues = new LinkedHashMap<>();
-            if (values != null) {
-                values.forEach((type, value) -> {
-                    if (type != null && !type.isBlank() && value != null) {
-                        normalizedValues.put(type.trim().toUpperCase(), value);
-                    }
-                });
+            if (courseId == null || courseId.isBlank()) {
+                return;
             }
-            if (!normalizedValues.isEmpty()) {
-                result.put(courseId.trim(), normalizedValues);
+
+            String canonicalCourse =
+                    CourseProgram.canonicalCourseId(
+                        courseId.trim()
+                    );
+
+            if (values == null) {
+                return;
             }
+
+            values.forEach((type, value) -> {
+                if (
+                    type != null
+                    && !type.isBlank()
+                    && value != null
+                ) {
+                    result
+                        .computeIfAbsent(
+                            canonicalCourse,
+                            key -> new LinkedHashMap<>()
+                        )
+                        .merge(
+                            type.trim().toUpperCase(),
+                            value,
+                            BigDecimal::max
+                        );
+                }
+            });
         });
+
         return result;
     }
 
