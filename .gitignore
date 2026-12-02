@@ -5,6 +5,9 @@ target/
 *.iml
 .vscode/
 .env
+.env.supabase
+.env.supabase.*
+!.env.supabase.example
 node_modules/
 *.log
 .DS_Store
